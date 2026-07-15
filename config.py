@@ -4,6 +4,8 @@ Todos los valores específicos de ESTE hardware viven aquí.
 Contexto y reglas de seguridad: README.md y BRIEF_Teleoperacion_Follower.md.
 """
 
+import os
+
 # --- Identificación del hardware ---
 
 # Serial USB de la placa driver del FOLLOWER (Seeed SKU 100011625, chip WCH CH343).
@@ -40,7 +42,27 @@ MAX_RELATIVE_TARGET = 8.0
 VOLTAJE_MIN_V = 10.5
 VOLTAJE_MAX_V = 13.0
 
+# Temperatura de servo a partir de la cual se alerta en pantalla (el STS3215
+# protege por hardware alrededor de los 70°C).
+TEMP_MAX_C = 65
+
 # --- V1: monitor de solo lectura ---
 
 FRECUENCIA_MONITOR_HZ = 10.0
-ARCHIVO_RANGOS = "rangos_observados.json"
+
+# El JSON de rangos se escribe SIEMPRE junto al código, no en el cwd desde el
+# que se lance el monitor (para que no se extravíe si se corre sin `cd`).
+ARCHIVO_RANGOS = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "rangos_observados.json"
+)
+
+# Cada cuántas muestras se leen voltaje/temperatura en caliente por el bus.
+VITALES_CADA_MUESTRAS = 20
+
+# Fallos de lectura consecutivos tolerados antes de abortar la sesión
+# (un paquete perdido ocasional es normal en un bus half-duplex a 1 Mbaud
+# mientras se flexionan los cables moviendo el brazo a mano).
+FALLOS_LECTURA_MAX = 3
+
+# Pausa usada en lugar de "pulsa Enter" cuando stdin no es interactivo.
+PAUSA_SIN_TTY_S = 3.0

@@ -9,8 +9,8 @@ Control local del brazo follower, en dos versiones incrementales:
 
 1. **Voltaje: follower → 12V, leader → 5V. NUNCA cruzarlos.** 12V en un servo de 7.4V dispara la alarma de sobrevoltaje (err bit0, LED parpadeando). Etiqueta los eliminadores.
 2. **NUNCA conectes o desconectes un servo o la placa con la corriente puesta** (hot-plug): puede quemar la placa controladora (ya ocurrió, incidente 2026-06-22).
-3. Si un servo reporta `err != 0`, los programas avisan y **no continúan**. No lo fuerces: revisa voltaje y temperatura.
-4. En V1 el programa intenta **apagar el torque** para que muevas el brazo a mano: **sostén el brazo al arrancar**, porque sin torque puede caer por gravedad.
+3. El `err` de los servos se verifica **al arrancar** (preflight): si algún servo reporta `err != 0`, el programa avisa y **no continúa**. Durante el monitoreo se vigilan **voltaje y temperatura** por el bus (si la instalación lo permite; el programa avisa si no) — no es un re-chequeo completo de `err`.
+4. En V1 el programa intenta **apagar el torque** para que muevas el brazo a mano. Antes de cortarlo (y antes de desconectar si el torque sigue activo) **se detiene y pide Enter**: sostén el brazo en ese momento, porque sin torque cae por gravedad.
 
 ## Requisitos
 
@@ -27,7 +27,7 @@ cd "C:\Users\aguil\Claude\Projects\Brazos robot"
 scp -r brazo_teleop chuy@100.72.226.69:~/
 ```
 
-Para actualizar tras cada iteración basta repetir el mismo comando (sobrescribe los archivos).
+Para actualizar tras cada iteración basta repetir el mismo comando (sobrescribe los archivos; también copia la carpeta `.git`, inofensiva). **Ojo:** `scp` no borra en el Linux archivos que se hayan eliminado o renombrado en Windows — si una iteración elimina/renombra archivos se avisará, y bastará borrar `~/brazo_teleop` en el Linux y volver a copiar.
 
 ## V1 — Monitor de solo lectura
 
@@ -42,20 +42,20 @@ Qué hace, en orden:
 1. Resuelve el puerto por serial en `/dev/serial/by-id/` (los `ttyACM` se reordenan).
 2. **Preflight**: ping a los 6 servos con `scservo_sdk` y lectura de `err`, voltaje y temperatura. Si algún servo tiene `err != 0` o no responde, aborta sin tocar nada.
 3. Conecta con LeRobot usando la calibración existente (`calibrate=False`).
-4. Intenta **apagar el torque** para que muevas el brazo a mano (si el método no existe en esta versión de LeRobot, lo reporta y sigue en solo lectura).
-5. Imprime las 6 posiciones a ~10 Hz con el **mín/máx observado** por articulación.
-6. `Ctrl+C`: desconecta limpio (torque off) y escribe `rangos_observados.json`.
+4. **Pide Enter con el brazo sostenido** y entonces intenta **apagar el torque** para que lo muevas a mano (si el método no existe en esta versión de LeRobot, lo reporta y sigue en solo lectura — en ese caso el estado del torque puede ser incierto: no sueltes el brazo hasta comprobar que opone resistencia).
+5. Imprime las 6 posiciones a ~10 Hz con el **mín/máx observado** por articulación, y cada ~2 s los **vitales** del bus (voltaje/temperatura, con alerta si salen de rango).
+6. `Ctrl+C`: desconecta limpio (torque off) y escribe `rangos_observados.json` junto al código. Si el torque seguía activo, antes de desconectar pide Enter (al desconectar el torque se apaga y el brazo cae).
 
 Opciones:
 
 | Opción | Efecto |
 |---|---|
-| `--plano` | Una línea por muestra en vez de redibujar (ideal para copiar/pegar la salida) |
+| `--plano` | Una línea por muestra en vez de redibujar (para copiar/pegar; combina bien con `--hz 2`). Se activa solo si la salida no es un terminal |
 | `--hz N` | Frecuencia de muestreo (por defecto 10) |
 | `--con-torque` | No intenta apagar el torque (el brazo sostiene su posición) |
 | `--sin-preflight` | Omite el chequeo de servos (solo si el chequeo en sí falla) |
 
-**Criterio de aceptación:** con el monitor corriendo, mueve **cada articulación a mano por todo su rango** (suavemente, hasta los topes). Los números deben cambiar de forma coherente; al salir, la tabla de rangos refleja los topes reales. **Pega la salida completa en el chat**: de ahí salen los límites y el tamaño de paso de la V2.
+**Criterio de aceptación:** con el monitor corriendo, mueve **cada articulación a mano por todo su rango** (suavemente, hasta los topes). Excepción: **`wrist_roll` es giro continuo** (la calibración lo excluye): dale una vuelta suave en cada sentido, sin buscar topes. Los números deben cambiar de forma coherente y, al salir, la tabla de rangos debe reflejar los topes reales. **Lo que hay que pegar en el chat es la tabla final de rangos** (o `rangos_observados.json`) junto con los mensajes de arranque — no hacen falta las miles de muestras intermedias.
 
 ## V2 — Control por teclado (pendiente de validar V1)
 

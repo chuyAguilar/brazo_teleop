@@ -20,9 +20,14 @@ class BrazoFollower:
             id=ID_CALIBRACION,
             max_relative_target=MAX_RELATIVE_TARGET,
             use_degrees=False,
+            # Es el valor por defecto, pero se fija explícito por ser la
+            # garantía de salida segura (torque off al desconectar).
+            disable_torque_on_disconnect=True,
         )
         self.robot = SO101Follower(self._cfg)
         self.conectado = False
+        self._vitales_caidos = False
+        self._vitales_detalle = ""
 
     def conectar(self) -> None:
         # calibrate=False: usa la calibración guardada con ID_CALIBRACION, NO recalibra.
@@ -67,6 +72,37 @@ class BrazoFollower:
                 f"robot.bus.disable_torque() falló con {type(e).__name__}: {e}. "
                 f"Atributos del bus relacionados con torque: {relacionados or 'ninguno'}"
             )
+
+    def leer_vitales(self) -> tuple[dict | None, str]:
+        """Voltaje (V) y temperatura (°C) de cada motor por el bus YA abierto
+        de LeRobot, para vigilar alarmas durante el monitoreo.
+
+        NO VERIFICADO en el brief (usa bus.sync_read con los nombres de la
+        tabla de control Feetech de LeRobot): al primer fallo se desactiva
+        solo y devuelve (None, detalle) para que el monitor lo reporte una
+        vez y siga sin vigilancia en caliente.
+
+        Devuelve ({motor: (voltaje | None, temp | None)}, "") o (None, detalle).
+        """
+        if self._vitales_caidos:
+            return None, self._vitales_detalle
+        try:
+            bus = self.robot.bus
+            crudo_v = bus.sync_read("Present_Voltage", normalize=False)
+            crudo_t = bus.sync_read("Present_Temperature", normalize=False)
+            vitales = {}
+            for motor in MOTORES:
+                v = crudo_v.get(motor)
+                t = crudo_t.get(motor)
+                vitales[motor] = (
+                    v / 10.0 if v is not None else None,  # registro en x0.1 V
+                    float(t) if t is not None else None,
+                )
+            return vitales, ""
+        except Exception as e:
+            self._vitales_caidos = True
+            self._vitales_detalle = f"{type(e).__name__}: {e}"
+            return None, self._vitales_detalle
 
     def desconectar(self) -> None:
         """Desconexión limpia. LeRobot apaga el torque al desconectar
