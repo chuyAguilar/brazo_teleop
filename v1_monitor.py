@@ -31,13 +31,11 @@ from config import (
     FRECUENCIA_MONITOR_HZ,
     ID_CALIBRACION,
     MOTORES,
-    PAUSA_SIN_TTY_S,
+    PAUSA_TRAS_PREFLIGHT_S,
     SERIAL_PLACA_FOLLOWER,
-    TEMP_MAX_C,
     VITALES_CADA_MUESTRAS,
-    VOLTAJE_MAX_V,
-    VOLTAJE_MIN_V,
 )
+from nucleo import formatear_vitales, limpiar_conexion_fallida, pausa_para_sostener
 from puerto import resolver_puerto
 
 # Líneas del bloque redibujado: 3 de encabezado + una por motor.
@@ -63,47 +61,6 @@ def parsear_argumentos() -> argparse.Namespace:
     if not (0.5 <= args.hz <= 50):
         p.error("--hz debe estar entre 0.5 y 50")
     return args
-
-
-def pausa_para_sostener(mensaje: str) -> None:
-    """Pausa BLOQUEANTE antes de una acción que puede dejar caer el brazo.
-
-    Con terminal interactiva espera Enter; sin ella (stdin redirigido),
-    espera unos segundos anunciándolo. Un Ctrl+C aquí propaga
-    KeyboardInterrupt y lo maneja quien llama.
-    """
-    try:
-        input(mensaje)
-    except EOFError:
-        print(f"  (stdin no interactivo: continuando en {PAUSA_SIN_TTY_S:.0f} s, "
-              "sostén el brazo)")
-        time.sleep(PAUSA_SIN_TTY_S)
-
-
-def formatear_vitales(vitales: dict) -> tuple[str, list[str]]:
-    """Devuelve (línea de estado resumida, lista de alertas)."""
-    voltajes = [v for v, _ in vitales.values() if v is not None]
-    temps = [t for _, t in vitales.values() if t is not None]
-    partes = []
-    if voltajes:
-        partes.append(f"{min(voltajes):.1f}-{max(voltajes):.1f}V")
-    if temps:
-        partes.append(f"temp máx {max(temps):.0f}°C")
-    linea = "vitales del bus: " + (", ".join(partes) if partes else "sin datos")
-
-    alertas = []
-    for motor, (v, t) in vitales.items():
-        if v is not None and not (VOLTAJE_MIN_V <= v <= VOLTAJE_MAX_V):
-            alertas.append(
-                f"⚠ ALERTA {motor}: voltaje {v:.1f}V fuera de "
-                f"{VOLTAJE_MIN_V}-{VOLTAJE_MAX_V}V (¿fuente de 12V correcta?)"
-            )
-        if t is not None and t >= TEMP_MAX_C:
-            alertas.append(
-                f"⚠ ALERTA {motor}: temperatura {t:.0f}°C ≥ {TEMP_MAX_C}°C "
-                "— deja reposar esa articulación"
-            )
-    return linea, alertas
 
 
 def imprimir_bloque(pos: dict, rangos: dict, n: int, linea_vitales: str,
@@ -218,20 +175,6 @@ def guardar_y_resumir(rangos: dict) -> None:
     print("sentido) y pega en el chat esta tabla final (o el JSON).")
 
 
-def limpiar_conexion_fallida(brazo) -> None:
-    """connect() pudo dejar el bus abierto y el torque activado a medias."""
-    try:
-        brazo.robot.disconnect()
-        print("Limpieza: puerto cerrado y torque apagado (disconnect).")
-    except Exception as e:
-        if "notconnected" in type(e).__name__.lower():
-            print("El puerto no llegó a abrirse: no hay nada que limpiar.")
-        else:
-            print(f"No se pudo limpiar tras el fallo ({type(e).__name__}: {e}).")
-            print("Si el brazo quedó rígido (con torque): sosténlo con una mano y")
-            print("entonces corta la alimentación de 12V (al cortarla, el brazo cae).")
-
-
 def main() -> int:
     args = parsear_argumentos()
 
@@ -260,6 +203,7 @@ def main() -> int:
             print("(Si el fallo es del propio chequeo y no del brazo, reintenta con")
             print(" --sin-preflight y pega el error en el chat.)")
             return 1
+        time.sleep(PAUSA_TRAS_PREFLIGHT_S)  # dejar el puerto bien liberado
 
     # Import tardío de LeRobot: da un mensaje claro si falta el entorno.
     try:

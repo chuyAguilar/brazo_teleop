@@ -57,9 +57,17 @@ Opciones:
 
 **Criterio de aceptación:** con el monitor corriendo, mueve **cada articulación a mano por todo su rango** (suavemente, hasta los topes). Excepción: **`wrist_roll` es giro continuo** (la calibración lo excluye): dale una vuelta suave en cada sentido, sin buscar topes. Los números deben cambiar de forma coherente y, al salir, la tabla de rangos debe reflejar los topes reales. **Lo que hay que pegar en el chat es la tabla final de rangos** (o `rangos_observados.json`) junto con los mensajes de arranque — no hacen falta las miles de muestras intermedias.
 
-## V2 — Control por teclado (pendiente de validar V1)
+## V2 — Control por teclado
 
-Esquema aprobado (fila superior = `+`, fila del medio = `−`):
+```bash
+conda activate lerobot
+cd ~/brazo_teleop
+python v2_teleop_teclado.py
+```
+
+Necesita **terminal interactiva** (la sesión SSH normal sirve; no redirigir stdin). **Despeja el área alrededor del brazo antes de empezar.** Al conectar, el torque queda ACTIVO y el objetivo inicial es la posición actual: no hay ningún salto de arranque.
+
+Esquema de teclas (fila superior = `+`, fila del medio = `−`; mantener pulsada = movimiento continuo):
 
 | Articulación | + | − |
 |---|---|---|
@@ -68,17 +76,38 @@ Esquema aprobado (fila superior = `+`, fila del medio = `−`):
 | 3 elbow_flex (codo) | `E` | `D` |
 | 4 wrist_flex (muñeca) | `R` | `F` |
 | 5 wrist_roll (giro) | `T` | `G` |
-| 6 gripper (garra) | `Y` abre | `H` cierra |
+| 6 gripper (garra) | `Y` hacia 100 | `H` hacia 0 |
 
-`ESPACIO` = **paro de emergencia** (torque off, deja de enviar) · `X` = rearmar · `ESC`/`Ctrl+C` = salir limpio · `1`/`2` = bajar/subir tamaño de paso.
+`ESPACIO` = **paro de emergencia** (torque off, deja de enviar) · `X` = rearmar (torque on, objetivo = posición actual) · `ESC`/`Ctrl+C` = salir limpio · `1`/`2` = paso ÷2/×2. En el gripper, confirma en la primera prueba cuál extremo es abrir y cuál cerrar.
+
+Capas de seguridad del bucle (`nucleo.py`):
+
+1. **Clamp** a los límites reales observados en V1 con margen del 5% hacia el centro (tabla en `config.py:LIMITES`).
+2. **Correa**: el objetivo nunca se adelanta más de ±12 unidades a la posición real — si una articulación se atasca o choca, el objetivo deja de avanzar.
+3. **`max_relative_target=8`** de LeRobot recorta además cada envío.
+4. **Paro de emergencia** con `ESPACIO` (torque off inmediato); rearme explícito con `X`.
+5. Al salir con torque activo, pide **Enter con el brazo sostenido** antes de desconectar (al desconectar el torque se apaga y el brazo cae).
+
+**Caso especial `wrist_roll`**: es rotación continua, excluida de la calibración, y su rango observado en V1 (−0.27..0.17) no sirve como límite. Va **sin clamp duro**, con **paso reducido (×0.25)** y acotada por la correa. El arranque imprime su `norm mode` real como diagnóstico: con la primera prueba se confirma su escala y se ajusta el factor.
+
+Opciones: `--paso N` (incremento inicial, 0.25–4.0), `--hz N` (frecuencia del bucle, por defecto 15), `--sin-preflight`.
+
+**Criterio de aceptación:** cada tecla mueve la articulación esperada, lento y suave; los límites detienen el movimiento en los topes definidos; el PARO corta el torque al instante y `X` rearma sin salto; la salida es limpia. Prueba en este orden: (1) paro y salida limpia, (2) una sola articulación con `--paso 0.25`, (3) el resto de articulaciones, (4) llevar una articulación a su límite y verificar que se detiene, (5) `wrist_roll` con cuidado (escala por confirmar).
 
 ## Estructura
 
 | Archivo | Rol |
 |---|---|
-| `config.py` | Constantes del hardware y de seguridad (serial, id de calibración, límites) |
+| `config.py` | Constantes del hardware y de seguridad (serial, id, límites reales, pasos) |
 | `puerto.py` | Resuelve el puerto por serial en `/dev/serial/by-id/` |
 | `preflight.py` | Chequeo previo de servos (err/voltaje/temp) con `scservo_sdk` |
-| `brazo.py` | Envoltorio del `SO101Follower` (conectar, leer, torque off, desconectar) |
+| `brazo.py` | Envoltorio del `SO101Follower` (conectar con reintentos, leer, enviar, torque, vitales) |
+| `nucleo.py` | Bucle de control genérico + interfaz `FuenteDeComandos` (núcleo del futuro servidor WebSocket) |
+| `teclado.py` | `FuenteTeclado`: stdin en crudo vía termios, sin dependencias, funciona por SSH |
 | `v1_monitor.py` | V1: monitor de solo lectura |
+| `v2_teleop_teclado.py` | V2: control por teclado |
 | `rangos_observados.json` | Generado por V1 al salir: mín/máx real por articulación |
+
+## Camino al control remoto (siguiente iteración)
+
+El bucle de `nucleo.py` no sabe de teclados: cualquier objeto con `sondear(estado) -> Comando` sirve de fuente. El servidor WebSocket implementará `FuenteWebSocket` con esa misma interfaz (con token de acceso y los mismos límites/correa/paro), sin tocar el núcleo.

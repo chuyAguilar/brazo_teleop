@@ -2,15 +2,27 @@
 
 API verificada en esta instalación (LeRobot 0.4.4, fork Seeed) — brief sección 5:
     SO101Follower / SO101FollowerConfig, connect(calibrate=False),
-    get_observation() -> {"<motor>.pos": float, ...}, disconnect().
+    get_observation() -> {"<motor>.pos": float, ...},
+    send_action({"<motor>.pos": ...}) -> acción aplicada (recortada), disconnect().
 
-En V1 este módulo NO expone ninguna forma de enviar acciones: así el monitor
-es de solo lectura por construcción. send_action() se añadirá en V2.
+CONFIRMADO además en hardware (validación V1, 2026-07-15):
+    robot.bus.disable_torque() apaga el torque.
+API aún NO confirmada (protegida con try/except y diagnóstico):
+    robot.bus.enable_torque() (rearme), robot.bus.sync_read(...) (vitales),
+    robot.bus.motors[...] (diagnóstico de norm mode).
 """
+
+import time
 
 from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 
-from config import ID_CALIBRACION, MAX_RELATIVE_TARGET, MOTORES
+from config import (
+    CONEXION_INTENTOS,
+    CONEXION_REINTENTO_S,
+    ID_CALIBRACION,
+    MAX_RELATIVE_TARGET,
+    MOTORES,
+)
 
 
 class BrazoFollower:
@@ -26,13 +38,37 @@ class BrazoFollower:
         )
         self.robot = SO101Follower(self._cfg)
         self.conectado = False
+        # Mejor estimación del estado del torque, para decidir avisos de caída.
+        self.torque_probablemente_activo = False
         self._vitales_caidos = False
         self._vitales_detalle = ""
 
     def conectar(self) -> None:
-        # calibrate=False: usa la calibración guardada con ID_CALIBRACION, NO recalibra.
-        self.robot.connect(calibrate=False)
-        self.conectado = True
+        """connect(calibrate=False) con reintentos.
+
+        El bus Feetech half-duplex produce transitorios ocasionales
+        ("no status packet") que se resuelven reintentando (confirmado en
+        hardware, 2026-07-15). NO recalibra: usa la calibración guardada
+        con ID_CALIBRACION.
+        """
+        for intento in range(1, CONEXION_INTENTOS + 1):
+            try:
+                self.robot.connect(calibrate=False)
+                self.conectado = True
+                self.torque_probablemente_activo = True  # connect() deja torque habilitado
+                return
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                if intento == CONEXION_INTENTOS:
+                    raise
+                print(f"Conexión fallida (intento {intento}/{CONEXION_INTENTOS}): "
+                      f"{type(e).__name__}: {e} — reintentando en {CONEXION_REINTENTO_S}s...")
+                try:
+                    self.robot.disconnect()
+                except Exception:
+                    pass
+                time.sleep(CONEXION_REINTENTO_S)
 
     def leer_posiciones(self) -> dict[str, float]:
         """Posiciones actuales de los 6 motores, en unidades normalizadas."""
@@ -48,23 +84,28 @@ class BrazoFollower:
             posiciones[motor] = float(obs[clave])
         return posiciones
 
-    def intentar_desactivar_torque(self) -> tuple[bool, str]:
-        """Intenta apagar el torque para poder mover el brazo a mano (V1).
-
-        El método exacto NO está en la API verificada del brief, así que se
-        prueba el candidato conocido de LeRobot 0.4.x y se reporta el
-        resultado con diagnóstico. Si falla, el monitor sigue funcionando en
-        solo lectura (el brazo queda sosteniendo su posición con torque).
-        """
+    def _bus_o_diagnostico(self):
         bus = getattr(self.robot, "bus", None)
         if bus is None:
             atributos = [a for a in dir(self.robot) if not a.startswith("_")]
-            return False, (
+            return None, (
                 "el robot no tiene atributo 'bus'. Atributos públicos del robot: "
                 + ", ".join(atributos)
             )
+        return bus, ""
+
+    def intentar_desactivar_torque(self) -> tuple[bool, str]:
+        """Apaga el torque (mover a mano / paro de emergencia).
+
+        robot.bus.disable_torque() está CONFIRMADO en hardware (2026-07-15);
+        se mantiene protegido por si el entorno cambia.
+        """
+        bus, diagnostico = self._bus_o_diagnostico()
+        if bus is None:
+            return False, diagnostico
         try:
             bus.disable_torque()
+            self.torque_probablemente_activo = False
             return True, "robot.bus.disable_torque()"
         except Exception as e:
             relacionados = [a for a in dir(bus) if "torque" in a.lower()]
@@ -72,6 +113,45 @@ class BrazoFollower:
                 f"robot.bus.disable_torque() falló con {type(e).__name__}: {e}. "
                 f"Atributos del bus relacionados con torque: {relacionados or 'ninguno'}"
             )
+
+    def intentar_activar_torque(self) -> tuple[bool, str]:
+        """Reactiva el torque (rearme tras un paro).
+
+        Contraparte de disable_torque(); aún NO confirmada en hardware, por
+        eso va protegida y con diagnóstico. Si falla, el bucle se queda en
+        paro y reporta el detalle.
+        """
+        bus, diagnostico = self._bus_o_diagnostico()
+        if bus is None:
+            return False, diagnostico
+        try:
+            bus.enable_torque()
+            self.torque_probablemente_activo = True
+            return True, "robot.bus.enable_torque()"
+        except Exception as e:
+            relacionados = [a for a in dir(bus) if "torque" in a.lower()]
+            return False, (
+                f"robot.bus.enable_torque() falló con {type(e).__name__}: {e}. "
+                f"Atributos del bus relacionados con torque: {relacionados or 'ninguno'}"
+            )
+
+    def enviar(self, objetivo: dict[str, float]) -> dict:
+        """send_action() con claves '<motor>.pos' (API verificada).
+
+        Devuelve la acción realmente aplicada, ya recortada por
+        max_relative_target (capa de seguridad de LeRobot).
+        """
+        accion = {f"{motor}.pos": float(valor) for motor, valor in objetivo.items()}
+        return self.robot.send_action(accion)
+
+    def describir_norm_mode(self, motor: str) -> str:
+        """Diagnóstico del modo de normalización de un motor (API no verificada:
+        robot.bus.motors). Solo informativo; nunca lanza."""
+        try:
+            m = self.robot.bus.motors[motor]
+            return str(getattr(m, "norm_mode", m))
+        except Exception as e:
+            return f"no disponible ({type(e).__name__}: {e})"
 
     def leer_vitales(self) -> tuple[dict | None, str]:
         """Voltaje (V) y temperatura (°C) de cada motor por el bus YA abierto

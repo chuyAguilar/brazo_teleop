@@ -66,3 +66,61 @@ FALLOS_LECTURA_MAX = 3
 
 # Pausa usada en lugar de "pulsa Enter" cuando stdin no es interactivo.
 PAUSA_SIN_TTY_S = 3.0
+
+# Pausa tras el preflight para que el puerto quede bien liberado antes de que
+# LeRobot lo abra (confirmado necesario en hardware, 2026-07-15).
+PAUSA_TRAS_PREFLIGHT_S = 0.3
+
+# Reintentos de connect(): el bus Feetech half-duplex da transitorios
+# ocasionales ("no status packet") que se resuelven reintentando
+# (confirmado en hardware, 2026-07-15).
+CONEXION_INTENTOS = 3
+CONEXION_REINTENTO_S = 0.5
+
+# --- Rangos REALES observados con la V1 (validados en hardware, 2026-07-15) ---
+# Unidades normalizadas de LeRobot: articulaciones -100..100, gripper 0..100.
+RANGOS_OBSERVADOS = {
+    "shoulder_pan": (-100.0, 100.0),
+    "shoulder_lift": (-100.0, 87.4),
+    "elbow_flex": (-95.78, 98.72),
+    "wrist_flex": (-100.0, 100.0),
+    # wrist_roll: rotación CONTINUA, excluida de la calibración. Su rango
+    # observado (-0.27..0.17) NO sirve como límite (la dejaría inmóvil):
+    # se trata aparte (sin clamp duro, paso reducido; ver LIMITES/PASO_FACTOR).
+    "gripper": (0.2, 100.0),
+}
+
+# Margen de seguridad hacia el centro en cada extremo (fracción de la amplitud).
+MARGEN_SEGURIDAD = 0.05
+
+
+def _con_margen(minimo: float, maximo: float) -> tuple[float, float]:
+    margen = (maximo - minimo) * MARGEN_SEGURIDAD
+    return (round(minimo + margen, 2), round(maximo - margen, 2))
+
+
+# Límites efectivos de la V2 por articulación; None = sin clamp duro
+# (wrist_roll: la correa del bucle sigue acotando el objetivo a la posición real).
+LIMITES: dict = {m: _con_margen(*r) for m, r in RANGOS_OBSERVADOS.items()}
+LIMITES["wrist_roll"] = None
+
+# --- V2: control por teclado ---
+
+FRECUENCIA_CONTROL_HZ = 15.0
+
+# Incremento por pulsación, en unidades normalizadas (ajustable con 1/2).
+PASO_INICIAL = 1.0
+PASO_MIN = 0.25
+PASO_MAX = 4.0
+
+# Factor de paso por motor. wrist_roll: su escala real es desconocida
+# (norm mode distinto de -100..100), así que se mueve con paso reducido
+# hasta confirmarla en hardware.
+PASO_FACTOR = {"wrist_roll": 0.25}
+
+# Tope de pulsaciones acumuladas por tick y por motor (ráfagas del terminal).
+MAX_EVENTOS_POR_TICK = 3
+
+# Correa: máximo |objetivo - posición real| permitido. Si una articulación
+# no sigue (atascada, obstáculo), el objetivo no se le adelanta más que esto.
+CORREA_MAX = 12.0
