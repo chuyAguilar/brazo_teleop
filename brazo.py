@@ -19,6 +19,7 @@ from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 from config import (
     CONEXION_INTENTOS,
     CONEXION_REINTENTO_S,
+    FALLOS_LECTURA_MAX,
     ID_CALIBRACION,
     MAX_RELATIVE_TARGET,
     MOTORES,
@@ -40,7 +41,11 @@ class BrazoFollower:
         self.conectado = False
         # Mejor estimación del estado del torque, para decidir avisos de caída.
         self.torque_probablemente_activo = False
-        self._vitales_caidos = False
+        # vitales_caidos = la API de vitales NO existe en esta instalación
+        # (definitivo); los fallos transitorios del bus solo cuentan en
+        # _vitales_fallos y se reintenta.
+        self.vitales_caidos = False
+        self._vitales_fallos = 0
         self._vitales_detalle = ""
 
     def conectar(self) -> None:
@@ -129,10 +134,16 @@ class BrazoFollower:
             self.torque_probablemente_activo = True
             return True, "robot.bus.enable_torque()"
         except Exception as e:
+            # enable_torque escribe motor a motor: un fallo A MEDIAS puede haber
+            # dejado torque ON en parte de los motores. Estado incierto = asumir
+            # lo peor, para que la salida pida sostener el brazo.
+            self.torque_probablemente_activo = True
             relacionados = [a for a in dir(bus) if "torque" in a.lower()]
             return False, (
-                f"robot.bus.enable_torque() falló con {type(e).__name__}: {e}. "
-                f"Atributos del bus relacionados con torque: {relacionados or 'ninguno'}"
+                f"robot.bus.enable_torque() falló con {type(e).__name__}: {e} "
+                "(estado del torque INCIERTO: pudo quedar activo en parte de los "
+                "motores). Atributos del bus relacionados con torque: "
+                f"{relacionados or 'ninguno'}"
             )
 
     def enviar(self, objetivo: dict[str, float]) -> dict:
@@ -158,13 +169,16 @@ class BrazoFollower:
         de LeRobot, para vigilar alarmas durante el monitoreo.
 
         NO VERIFICADO en el brief (usa bus.sync_read con los nombres de la
-        tabla de control Feetech de LeRobot): al primer fallo se desactiva
-        solo y devuelve (None, detalle) para que el monitor lo reporte una
-        vez y siga sin vigilancia en caliente.
+        tabla de control Feetech de LeRobot). Degradación en dos niveles:
+        un error de FORMA de la API (AttributeError/TypeError/KeyError:
+        la instalación no la tiene) desactiva la vigilancia para siempre
+        (vitales_caidos=True); un error de comunicación (transitorios del
+        bus, frecuentes y confirmados) solo cuenta y se reintenta, y recién
+        tras FALLOS_LECTURA_MAX consecutivos se da por caída.
 
         Devuelve ({motor: (voltaje | None, temp | None)}, "") o (None, detalle).
         """
-        if self._vitales_caidos:
+        if self.vitales_caidos:
             return None, self._vitales_detalle
         try:
             bus = self.robot.bus
@@ -178,10 +192,18 @@ class BrazoFollower:
                     v / 10.0 if v is not None else None,  # registro en x0.1 V
                     float(t) if t is not None else None,
                 )
+            self._vitales_fallos = 0
             return vitales, ""
-        except Exception as e:
-            self._vitales_caidos = True
+        except (AttributeError, TypeError, KeyError, NameError) as e:
+            # La API no tiene la forma esperada en esta instalación: definitivo.
+            self.vitales_caidos = True
             self._vitales_detalle = f"{type(e).__name__}: {e}"
+            return None, self._vitales_detalle
+        except Exception as e:
+            self._vitales_fallos += 1
+            self._vitales_detalle = f"{type(e).__name__}: {e}"
+            if self._vitales_fallos >= FALLOS_LECTURA_MAX:
+                self.vitales_caidos = True
             return None, self._vitales_detalle
 
     def desconectar(self) -> None:

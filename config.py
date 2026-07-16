@@ -91,17 +91,20 @@ RANGOS_OBSERVADOS = {
 }
 
 # Margen de seguridad hacia el centro en cada extremo (fracción de la amplitud).
+# El gripper lleva un margen mínimo: recortarle recorrido de cierre le quita
+# capacidad de agarre (la correa ya acota el apriete).
 MARGEN_SEGURIDAD = 0.05
+MARGEN_SEGURIDAD_POR_MOTOR = {"gripper": 0.01}
 
 
-def _con_margen(minimo: float, maximo: float) -> tuple[float, float]:
-    margen = (maximo - minimo) * MARGEN_SEGURIDAD
+def _con_margen(motor: str, minimo: float, maximo: float) -> tuple[float, float]:
+    margen = (maximo - minimo) * MARGEN_SEGURIDAD_POR_MOTOR.get(motor, MARGEN_SEGURIDAD)
     return (round(minimo + margen, 2), round(maximo - margen, 2))
 
 
 # Límites efectivos de la V2 por articulación; None = sin clamp duro
 # (wrist_roll: la correa del bucle sigue acotando el objetivo a la posición real).
-LIMITES: dict = {m: _con_margen(*r) for m, r in RANGOS_OBSERVADOS.items()}
+LIMITES: dict = {m: _con_margen(m, *r) for m, r in RANGOS_OBSERVADOS.items()}
 LIMITES["wrist_roll"] = None
 
 # --- V2: control por teclado ---
@@ -111,16 +114,23 @@ FRECUENCIA_CONTROL_HZ = 15.0
 # Incremento por pulsación, en unidades normalizadas (ajustable con 1/2).
 PASO_INICIAL = 1.0
 PASO_MIN = 0.25
-PASO_MAX = 4.0
+PASO_MAX = 2.0  # techo de velocidad comandada: con 3 eventos/tick y 15 Hz, <=90 u/s
 
-# Factor de paso por motor. wrist_roll: su escala real es desconocida
-# (norm mode distinto de -100..100), así que se mueve con paso reducido
+# Factor de paso por motor. wrist_roll: su escala real es DESCONOCIDA (los
+# datos de V1 sugieren ~0.2-0.4 unidades por vuelta): paso muy reducido
 # hasta confirmarla en hardware.
-PASO_FACTOR = {"wrist_roll": 0.25}
+PASO_FACTOR = {"wrist_roll": 0.05}
 
 # Tope de pulsaciones acumuladas por tick y por motor (ráfagas del terminal).
 MAX_EVENTOS_POR_TICK = 3
 
+# Un sondeo del teclado que traiga más bytes que esto no es tecleo humano
+# (texto pegado en la terminal): se descarta entero.
+RAFAGA_MAX_BYTES = 32
+
 # Correa: máximo |objetivo - posición real| permitido. Si una articulación
 # no sigue (atascada, obstáculo), el objetivo no se le adelanta más que esto.
+# wrist_roll: correa mínima mientras su escala real siga sin confirmar
+# (12 unidades podrían ser decenas de vueltas de arrastre pendiente).
 CORREA_MAX = 12.0
+CORREA_POR_MOTOR = {"wrist_roll": 1.0}

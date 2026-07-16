@@ -51,15 +51,15 @@ def parsear_argumentos() -> argparse.Namespace:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument("--hz", type=float, default=FRECUENCIA_CONTROL_HZ,
-                   help="frecuencia del bucle de control (5 a 50)")
+                   help="frecuencia del bucle de control (5 a 30)")
     p.add_argument("--paso", type=float, default=PASO_INICIAL,
                    help=f"incremento inicial por pulsación "
                         f"({PASO_MIN} a {PASO_MAX}; ajustable con 1/2)")
     p.add_argument("--sin-preflight", dest="sin_preflight", action="store_true",
                    help="omite el chequeo previo de servos con scservo_sdk")
     args = p.parse_args()
-    if not (5 <= args.hz <= 50):
-        p.error("--hz debe estar entre 5 y 50")
+    if not (5 <= args.hz <= 30):
+        p.error("--hz debe estar entre 5 y 30")
     if not (PASO_MIN <= args.paso <= PASO_MAX):
         p.error(f"--paso debe estar entre {PASO_MIN} y {PASO_MAX}")
     return args
@@ -78,8 +78,13 @@ def imprimir_configuracion(brazo, args: argparse.Namespace) -> None:
     print(f"Paso inicial: {args.paso} | correa: ±{CORREA_MAX} | "
           f"max_relative_target: {MAX_RELATIVE_TARGET} | {args.hz:.0f} Hz")
     print(f"Diagnóstico wrist_roll norm mode: {brazo.describir_norm_mode('wrist_roll')}")
+    print("(pega esa línea en el chat junto con lo que gire wrist_roll en la prueba)")
     print()
     print(AYUDA_TECLAS)
+    print()
+    print("⚠ RECUERDA: ESPACIO corta el torque y el brazo queda SUELTO (cae por")
+    print("  gravedad). Haz la primera prueba de paro con el brazo en posición")
+    print("  baja/plegada o sosteniéndolo con la otra mano.")
     print()
 
 
@@ -141,14 +146,14 @@ def main() -> int:
         limpiar_conexion_fallida(brazo)
         print("Pega este error en el chat para iterar.")
         return 1
-    print("Conectado. El brazo mantiene su posición (torque ACTIVO); el objetivo")
-    print("inicial es la posición actual, así que no habrá ningún salto.")
-    print()
-
-    imprimir_configuracion(brazo, args)
-
+    # Desde aquí el torque está ACTIVO: todo va dentro del try para que un
+    # Ctrl+C en cualquier punto pase por la limpieza del finally.
     codigo_salida = 0
     try:
+        print("Conectado. El brazo mantiene su posición (torque ACTIVO); el objetivo")
+        print("inicial es la posición actual, así que no habrá ningún salto.")
+        print()
+        imprimir_configuracion(brazo, args)
         with FuenteTeclado(paso=args.paso) as fuente:
             bucle_control(brazo, fuente, hz=args.hz)
     except KeyboardInterrupt:

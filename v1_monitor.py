@@ -127,13 +127,18 @@ def bucle_monitor(brazo, args: argparse.Namespace, rangos: dict) -> None:
         if n == 1 or n % VITALES_CADA_MUESTRAS == 0:
             vitales, detalle = brazo.leer_vitales()
             if vitales is None:
-                if not vitales_caidos_reportado:
-                    vitales_caidos_reportado = True
-                    linea_vitales = ("vitales del bus: NO disponibles "
-                                     "(err verificado solo en el preflight)")
-                    print(f"Nota: vigilancia de voltaje/temp en caliente no disponible: {detalle}")
-                    print("      El err de los servos quedó verificado solo en el preflight.")
-                    bloque_en_pantalla = False
+                if getattr(brazo, "vitales_caidos", True):
+                    if not vitales_caidos_reportado:
+                        vitales_caidos_reportado = True
+                        linea_vitales = ("vitales del bus: NO disponibles "
+                                         "(err verificado solo en el preflight)")
+                        print("Nota: vigilancia de voltaje/temp en caliente no "
+                              f"disponible: {detalle}")
+                        print("      El err de los servos quedó verificado solo "
+                              "en el preflight.")
+                        bloque_en_pantalla = False
+                else:
+                    linea_vitales = "vitales del bus: fallo transitorio, reintentando"
             else:
                 linea_vitales, alertas = formatear_vitales(vitales)
                 if alertas != alertas_previas:
@@ -232,12 +237,13 @@ def main() -> int:
         limpiar_conexion_fallida(brazo)
         print("Pega este error en el chat para iterar.")
         return 1
-    print("Conectado.")
 
+    # Desde aquí el torque está ACTIVO: todo dentro del try -> finally limpia.
     rangos: dict = {}
     codigo_salida = 0
     torque_activo = True  # connect() de LeRobot deja el torque habilitado
     try:
+        print("Conectado.")
         if args.con_torque:
             print("Torque intacto (--con-torque): el brazo sostiene su posición.")
         else:

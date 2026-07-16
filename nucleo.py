@@ -2,19 +2,32 @@
 
 Diseño clave del proyecto: el bucle de control NO sabe de dónde vienen las
 órdenes. Recibe una `FuenteDeComandos` (en V2 el teclado; después la red) y
-en cada tick hace: leer -> sondear fuente -> aplicar deltas con clamp y
-correa -> send_action. Paro de emergencia y rearme son parte del bucle.
+en cada tick hace: leer -> sondear fuente -> aplicar deltas acotados ->
+send_action. Paro de emergencia y rearme son parte del bucle.
 
-También aloja pequeños ayudantes compartidos con la V1 (pausas de seguridad,
-formato de vitales, limpieza de conexión fallida).
+Garantías de movimiento (cada una responde a un fallo real detectado):
+- El objetivo cambia como máximo |delta| por tick y SIEMPRE en el sentido
+  del delta: una articulación que arranque fuera de los límites suaves
+  reentra gradualmente, nunca salta hacia el límite ni contra la tecla.
+- Correa por motor: el objetivo nunca se aleja de la posición real más que
+  la correa, venga el delta que venga de la fuente.
+- El PARO tiene prioridad absoluta (veta el rearme del mismo tick), se
+  reintenta si el torque sigue posiblemente activo, y se atiende también
+  durante los fallos transitorios de lectura del bus.
+- El rearme refresca Goal_Position (enviar con torque aún apagado) ANTES de
+  reactivar el torque: sin tirones hacia el goal previo al paro.
+
+También aloja pequeños ayudantes compartidos con la V1.
 """
 
+import math
 import sys
 import time
 from dataclasses import dataclass, field
 
 from config import (
     CORREA_MAX,
+    CORREA_POR_MOTOR,
     FALLOS_LECTURA_MAX,
     LIMITES,
     MOTORES,
@@ -38,6 +51,7 @@ class Comando:
     paro: bool = False       # paro de emergencia (torque off, dejar de enviar)
     rearmar: bool = False    # salir del paro (torque on, objetivo = posición actual)
     salir: bool = False      # terminar el bucle limpiamente
+    avisos: list = field(default_factory=list)  # mensajes de la fuente al operador
 
 
 @dataclass
@@ -66,10 +80,17 @@ class FuenteDeComandos:
 def pausa_para_sostener(mensaje: str) -> None:
     """Pausa BLOQUEANTE antes de una acción que puede dejar caer el brazo.
 
-    Con terminal interactiva espera Enter; sin ella (stdin redirigido),
+    Descarta la entrada pendiente del tty (un Enter tecleado minutos antes
+    NO debe saltarse la pausa), y espera Enter; sin terminal interactiva,
     espera unos segundos anunciándolo. Un Ctrl+C aquí propaga
     KeyboardInterrupt y lo maneja quien llama.
     """
+    if sys.stdin.isatty():
+        try:
+            import termios
+            termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+        except Exception:
+            pass
     try:
         input(mensaje)
     except EOFError:
@@ -125,6 +146,23 @@ def recortar(valor: float, limites: tuple | None) -> float:
     return min(max(valor, minimo), maximo)
 
 
+def leer_con_reintentos(brazo, pausa_s: float = 0.2) -> dict:
+    """Lectura de posiciones tolerante a los transitorios del bus (confirmados
+    en este hardware): reintenta hasta FALLOS_LECTURA_MAX veces."""
+    for intento in range(1, FALLOS_LECTURA_MAX + 1):
+        try:
+            return brazo.leer_posiciones()
+        except KeyboardInterrupt:
+            raise
+        except Exception as e:
+            if intento == FALLOS_LECTURA_MAX:
+                raise
+            print(f"⚠ Fallo leyendo posiciones ({intento}/{FALLOS_LECTURA_MAX}): "
+                  f"{type(e).__name__}: {e} — reintentando...")
+            time.sleep(pausa_s)
+    raise RuntimeError("inalcanzable")
+
+
 # ---------------------------------------------------------------------------
 # Display del bucle de control
 # ---------------------------------------------------------------------------
@@ -134,11 +172,13 @@ _LINEAS_BLOQUE = 3 + len(MOTORES)
 
 def _imprimir_bloque(pos, objetivo, limites, n, paro, texto_paso, linea_vitales,
                      subir: bool) -> None:
-    estado = "⛔ PARO (X = rearmar)" if paro else "ACTIVO"
+    # Cabecera corta a propósito: si superara el ancho del terminal (80 col.)
+    # el wrap rompería la aritmética del redibujado justo durante un paro.
+    estado = "⛔PARO (X=rearma)" if paro else "ACTIVO"
     partes = []
     if subir:
         partes.append(f"\x1b[{_LINEAS_BLOQUE}A")
-    partes.append(f"\x1b[2KV2 teleop | {estado} | {texto_paso} | tick {n} | "
+    partes.append(f"\x1b[2KV2 | {estado} | {texto_paso} | t{n} | "
                   "ESPACIO=paro ESC=salir\n")
     partes.append(f"\x1b[2K{linea_vitales}\n")
     partes.append(f"\x1b[2K{'articulación':<15}{'pos':>10}{'objetivo':>10}"
@@ -161,17 +201,18 @@ def _imprimir_bloque(pos, objetivo, limites, n, paro, texto_paso, linea_vitales,
 
 def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
                   limites: dict | None = None, correa: float = CORREA_MAX) -> None:
-    """Bucle genérico: leer -> sondear fuente -> clamp+correa -> enviar.
+    """Bucle genérico: leer -> sondear fuente -> deltas acotados -> enviar.
 
-    Seguridad por capas: el objetivo nunca sale de `limites` (clamp), nunca se
-    adelanta más de `correa` a la posición real (articulación atascada), y
-    LeRobot recorta además cada envío con max_relative_target. El paro de
-    emergencia apaga el torque y detiene los envíos hasta rearmar.
+    Seguridad por capas: cambio de objetivo <= |delta| por tick y en el
+    sentido del delta; clamp a `limites`; correa por motor contra la posición
+    real; max_relative_target de LeRobot en cada envío; paro de emergencia
+    con prioridad absoluta.
     """
     if limites is None:
         limites = LIMITES
     periodo = 1.0 / hz
-    objetivo = brazo.leer_posiciones()  # arranque sin salto: objetivo = posición
+    objetivo = leer_con_reintentos(brazo, pausa_s=periodo)  # arranque sin salto
+    ultima_pos = dict(objetivo)
     paro = False
     n = 0
     fallos_lectura = 0
@@ -191,21 +232,50 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
         else:
             proximo = time.monotonic()
 
+    def atender_paro(cmd) -> None:
+        """El paro se aplica (y REINTENTA) siempre que el torque pueda seguir
+        activo: un transitorio del bus no debe dejar el paro en no-op."""
+        nonlocal paro, bloque_en_pantalla
+        if cmd.paro and (not paro or brazo.torque_probablemente_activo):
+            paro = True
+            ok, detalle = brazo.intentar_desactivar_torque()
+            if ok:
+                print("\n⛔ PARO DE EMERGENCIA: torque desactivado. "
+                      "X = rearmar, ESC = salir.")
+            else:
+                print("\n⛔ PARO DE EMERGENCIA: ¡NO se pudo confirmar el torque off!")
+                print(f"   {detalle}")
+                print("   Pulsa ESPACIO de nuevo para reintentar. Si el brazo sigue")
+                print("   rígido y hace falta: sosténlo con una mano y corta el 12V.")
+            bloque_en_pantalla = False
+
     while True:
         # 1) Leer posiciones (tolerante a transitorios del bus)
         try:
             pos = brazo.leer_posiciones()
+            ultima_pos = dict(pos)
             fallos_lectura = 0
         except KeyboardInterrupt:
             raise
         except Exception as e:
             fallos_lectura += 1
-            if fallos_lectura >= FALLOS_LECTURA_MAX:
-                print(f"\n{fallos_lectura} fallos de lectura consecutivos: se aborta.")
-                raise
             print(f"⚠ Fallo de lectura ({fallos_lectura}/{FALLOS_LECTURA_MAX}): "
-                  f"{type(e).__name__}: {e} — reintentando...")
+                  f"{type(e).__name__}: {e}"
+                  + ("" if fallos_lectura >= FALLOS_LECTURA_MAX else " — reintentando..."))
             bloque_en_pantalla = False
+            # El PARO y la salida se atienden TAMBIÉN con el bus fallando:
+            # es justo cuando más pueden hacer falta.
+            cmd = fuente.sondear(EstadoBrazo(posiciones=dict(ultima_pos),
+                                             objetivo=dict(objetivo), paro=paro))
+            for aviso in cmd.avisos:
+                print(aviso)
+            atender_paro(cmd)
+            if cmd.salir:
+                print("\nSaliendo del bucle de control...")
+                return
+            if fallos_lectura >= FALLOS_LECTURA_MAX:
+                print(f"{fallos_lectura} fallos de lectura consecutivos: se aborta.")
+                raise
             esperar_siguiente_tick()
             continue
         n += 1
@@ -214,12 +284,15 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
         if n == 1 or n % VITALES_CADA_MUESTRAS == 0:
             vitales, detalle = brazo.leer_vitales()
             if vitales is None:
-                if not vitales_caidos_reportado:
-                    vitales_caidos_reportado = True
-                    linea_vitales = ("vitales del bus: NO disponibles "
-                                     "(err verificado solo en el preflight)")
-                    print(f"Nota: vigilancia de voltaje/temp no disponible: {detalle}")
-                    bloque_en_pantalla = False
+                if getattr(brazo, "vitales_caidos", True):
+                    if not vitales_caidos_reportado:
+                        vitales_caidos_reportado = True
+                        linea_vitales = ("vitales del bus: NO disponibles "
+                                         "(err verificado solo en el preflight)")
+                        print(f"Nota: vigilancia de voltaje/temp no disponible: {detalle}")
+                        bloque_en_pantalla = False
+                else:
+                    linea_vitales = "vitales del bus: fallo transitorio, reintentando"
             else:
                 linea_vitales, alertas = formatear_vitales(vitales)
                 if alertas != alertas_previas:
@@ -232,43 +305,62 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
         # 3) Sondear la fuente de comandos
         cmd = fuente.sondear(EstadoBrazo(posiciones=dict(pos),
                                          objetivo=dict(objetivo), paro=paro))
+        for aviso in cmd.avisos:
+            print(aviso)
+        if cmd.avisos:
+            bloque_en_pantalla = False
 
         if cmd.salir:
             print("\nSaliendo del bucle de control...")
             return
 
-        if cmd.paro and not paro:
-            paro = True
-            ok, detalle = brazo.intentar_desactivar_torque()
-            if ok:
-                print("\n⛔ PARO DE EMERGENCIA: torque desactivado. "
-                      "X = rearmar, ESC = salir.")
+        atender_paro(cmd)
+        if paro and cmd.rearmar and not cmd.paro:
+            # Refrescar Goal_Position ANTES de reactivar el torque: si el
+            # firmware retomara el goal previo al paro, habría un tirón.
+            # Escribir el goal con torque apagado no tiene efecto físico.
+            try:
+                brazo.enviar(dict(pos))
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                print(f"\nNo se pudo rearmar (goal no refrescado): "
+                      f"{type(e).__name__}: {e} — se sigue en paro; reintenta con X.")
             else:
-                print("\n⛔ PARO DE EMERGENCIA: ¡NO se pudo confirmar el torque off!")
-                print(f"   {detalle}")
-                print("   Si el brazo sigue rígido y hace falta: sosténlo con una "
-                      "mano y corta el 12V.")
-            bloque_en_pantalla = False
-        elif paro and cmd.rearmar:
-            ok, detalle = brazo.intentar_activar_torque()
-            if ok:
-                objetivo = dict(pos)  # rearme sin salto: objetivo = posición actual
-                paro = False
-                print("\n✓ Rearmado: torque activo, objetivo = posición actual.")
-            else:
-                print(f"\nNo se pudo rearmar (se sigue en paro): {detalle}")
+                ok, detalle = brazo.intentar_activar_torque()
+                if ok:
+                    objetivo = dict(pos)  # rearme sin salto
+                    paro = False
+                    print("\n✓ Rearmado: torque activo, objetivo = posición actual.")
+                else:
+                    print(f"\nNo se pudo rearmar (se sigue en paro): {detalle}")
             bloque_en_pantalla = False
 
         # 4) Aplicar deltas y enviar (solo si no hay paro)
         if not paro:
             for motor, delta in cmd.deltas.items():
-                if not delta or motor not in objetivo:
+                if motor not in objetivo:
                     continue
-                nuevo = objetivo[motor] + delta
-                # Correa DURA: el objetivo nunca se aleja de la posición real
-                # más que `correa`, venga el delta que venga de la fuente.
-                nuevo = min(max(nuevo, pos[motor] - correa), pos[motor] + correa)
-                objetivo[motor] = recortar(nuevo, limites.get(motor))
+                if not isinstance(delta, (int, float)) or not math.isfinite(delta) \
+                        or delta == 0:
+                    continue  # defensa del núcleo (fuentes futuras: NaN/basura)
+                obj = objetivo[motor]
+                correa_motor = CORREA_POR_MOTOR.get(motor, correa)
+                candidato = obj + delta
+                # Correa DURA contra la posición real, venga el delta que venga.
+                candidato = min(max(candidato, pos[motor] - correa_motor),
+                                pos[motor] + correa_motor)
+                candidato = recortar(candidato, limites.get(motor))
+                paso_real = candidato - obj
+                # El objetivo solo se mueve en el sentido de la tecla y como
+                # máximo |delta| por tick: si arranca fuera de límites, reentra
+                # gradualmente y la tecla "hacia afuera" no hace nada (nunca
+                # salta hacia el límite ni contra la orden).
+                if paso_real * delta <= 0:
+                    continue
+                if abs(paso_real) > abs(delta):
+                    paso_real = math.copysign(abs(delta), paso_real)
+                objetivo[motor] = obj + paso_real
             try:
                 brazo.enviar(objetivo)
                 fallos_envio = 0

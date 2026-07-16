@@ -2,8 +2,8 @@
 
 Control local del brazo follower, en dos versiones incrementales:
 
-- **V1 (esta entrega): monitor de solo lectura.** Imprime las 6 posiciones y descubre el rango real de cada articulación. No mueve nada.
-- **V2 (tras validar V1): control por teclado**, con límites, paro de emergencia y el bucle de control desacoplado de la fuente de órdenes (preparado para crecer a WebSocket/navegador).
+- **V1: monitor de solo lectura — VALIDADA en hardware (2026-07-15).** Sus rangos reales ya están integrados en `config.py`.
+- **V2 (esta entrega): control por teclado — pendiente de primera prueba en hardware.** Límites reales, paro de emergencia y bucle de control desacoplado de la fuente de órdenes (preparado para crecer a WebSocket/navegador). Sigue el orden de prueba de su sección.
 
 ## ⚠️ SEGURIDAD — leer antes de conectar nada
 
@@ -78,21 +78,28 @@ Esquema de teclas (fila superior = `+`, fila del medio = `−`; mantener pulsada
 | 5 wrist_roll (giro) | `T` | `G` |
 | 6 gripper (garra) | `Y` hacia 100 | `H` hacia 0 |
 
-`ESPACIO` = **paro de emergencia** (torque off, deja de enviar) · `X` = rearmar (torque on, objetivo = posición actual) · `ESC`/`Ctrl+C` = salir limpio · `1`/`2` = paso ÷2/×2. En el gripper, confirma en la primera prueba cuál extremo es abrir y cuál cerrar.
+`ESPACIO` = **paro de emergencia**: corta el torque al instante — **el brazo queda SUELTO y CAE por gravedad** — y deja de enviar · `X` = rearmar (refresca el objetivo a la posición actual y reactiva el torque, sin salto) · `ESC`/`Ctrl+C` = salir limpio · `1`/`2` = paso ÷2/×2. En el gripper, confirma en la primera prueba cuál extremo es abrir y cuál cerrar. Las flechas y demás teclas de navegación se ignoran (no las uses). Si la pantalla se congela, `Ctrl+Q`.
 
 Capas de seguridad del bucle (`nucleo.py`):
 
-1. **Clamp** a los límites reales observados en V1 con margen del 5% hacia el centro (tabla en `config.py:LIMITES`).
-2. **Correa**: el objetivo nunca se adelanta más de ±12 unidades a la posición real — si una articulación se atasca o choca, el objetivo deja de avanzar.
-3. **`max_relative_target=8`** de LeRobot recorta además cada envío.
-4. **Paro de emergencia** con `ESPACIO` (torque off inmediato); rearme explícito con `X`.
-5. Al salir con torque activo, pide **Enter con el brazo sostenido** antes de desconectar (al desconectar el torque se apaga y el brazo cae).
+1. **Clamp** a los límites reales observados en V1, con margen hacia el centro del 5% (1% en el gripper, para no perder cierre). Tabla en `config.py:LIMITES`. Si una articulación arranca fuera de los límites (reposando en un tope), **reentra gradualmente** al ritmo del paso — nunca salta.
+2. **Cambio máximo por tick = el paso**, siempre en el sentido de la tecla.
+3. **Correa**: el objetivo nunca se adelanta a la posición real más de ±12 unidades (±1 en `wrist_roll`) — si una articulación se atasca o choca, el objetivo deja de avanzar.
+4. **`max_relative_target=8`** de LeRobot recorta además cada envío.
+5. **Paro de emergencia** con `ESPACIO` (prioridad absoluta: anula cualquier otra orden del mismo instante y se reintenta si el bus falló); rearme explícito con `X`.
+6. Al salir con torque activo, pide **Enter con el brazo sostenido** antes de desconectar (al desconectar el torque se apaga y el brazo cae).
 
-**Caso especial `wrist_roll`**: es rotación continua, excluida de la calibración, y su rango observado en V1 (−0.27..0.17) no sirve como límite. Va **sin clamp duro**, con **paso reducido (×0.25)** y acotada por la correa. El arranque imprime su `norm mode` real como diagnóstico: con la primera prueba se confirma su escala y se ajusta el factor.
+**Caso especial `wrist_roll`**: es rotación continua, excluida de la calibración, y su rango observado en V1 (−0.27..0.17) no sirve como límite. Va **sin clamp duro**, con **paso muy reducido (×0.05)** y correa de ±1. El arranque imprime su `norm mode` real como diagnóstico.
 
-Opciones: `--paso N` (incremento inicial, 0.25–4.0), `--hz N` (frecuencia del bucle, por defecto 15), `--sin-preflight`.
+Opciones: `--paso N` (incremento inicial, 0.25–2.0), `--hz N` (frecuencia del bucle, 5–30, por defecto 15), `--sin-preflight`.
 
-**Criterio de aceptación:** cada tecla mueve la articulación esperada, lento y suave; los límites detienen el movimiento en los topes definidos; el PARO corta el torque al instante y `X` rearma sin salto; la salida es limpia. Prueba en este orden: (1) paro y salida limpia, (2) una sola articulación con `--paso 0.25`, (3) el resto de articulaciones, (4) llevar una articulación a su límite y verificar que se detiene, (5) `wrist_roll` con cuidado (escala por confirmar).
+**Criterio de aceptación:** cada tecla mueve la articulación esperada, lento y suave; los límites detienen el movimiento en los topes definidos; el PARO corta el torque al instante y `X` rearma sin salto; la salida es limpia. Prueba en este orden:
+
+1. **Paro y salida limpia** — con el brazo en posición baja/plegada o sosteniéndolo con la otra mano (al pulsar ESPACIO cae).
+2. Una sola articulación con `--paso 0.25`.
+3. El resto de articulaciones.
+4. Llevar una articulación a su límite y verificar que se detiene sin golpe.
+5. `wrist_roll` al final: baja el paso al mínimo (pulsa `1` dos veces → efectivo 0.0125 en esta articulación), da **un toque corto** de `T` y observa cuántos grados gira. **Pega en el chat** la línea `Diagnóstico wrist_roll norm mode` del arranque junto con lo observado, para fijar el factor definitivo.
 
 ## Estructura
 
