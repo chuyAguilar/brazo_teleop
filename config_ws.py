@@ -1,0 +1,47 @@
+"""Configuración de la capa de RED (paso 3: servidor WebSocket).
+
+Separada de config.py (que es del núcleo/hardware) a propósito: esta capa
+puede cambiar con el túnel público (paso 5) sin tocar el núcleo.
+"""
+
+# --- Red ---
+
+# Default seguro: solo el propio laptop. Exponer al tailnet requiere
+# --host explícito (p. ej. --host 100.72.226.69). NUNCA 0.0.0.0 por defecto.
+HOST_POR_DEFECTO = "127.0.0.1"
+PUERTO_POR_DEFECTO = 8765
+
+# --- Watchdog / hombre-muerto (regla #1) ---
+
+# Sin mensajes del CONTROLADOR en este lapso -> deltas cero: el brazo se
+# CONGELA en su lugar (el torque sigue activo sosteniendo la posición).
+# El watchdog NUNCA corta el torque; eso es solo del PARO explícito.
+WATCHDOG_MS = 500
+WATCHDOG_MS_MIN = 200
+WATCHDOG_MS_MAX = 2000
+
+# Cadencia recomendada de heartbeat del cliente (5x más rápido que el
+# watchdog: tolera pérdidas de paquetes sin disparar el congelado).
+HEARTBEAT_MS = 100
+
+# --- Publicación de estado al cliente ---
+
+ESTADO_CADA_MS = 100  # ~10 mensajes "estado" por segundo
+
+# --- Token de acceso ---
+
+ENV_TOKEN = "BRAZO_TOKEN"
+TOKEN_MIN_CARACTERES = 8  # un token trivial no protege nada
+
+# Segundos para que el cliente se autentique tras abrir el WS.
+AUTH_TIMEOUT_S = 3.0
+
+# --- Defensas varias ---
+
+MENSAJE_MAX_BYTES = 1024   # ningún mensaje legítimo se acerca a esto
+MAX_ESPECTADORES = 5
+
+# Al apagar el servidor con torque activo, aviso + espera fija antes de
+# desconectar (nadie sostiene el brazo en remoto; ver README: dejarlo en
+# posición segura antes de apagar).
+PAUSA_APAGADO_S = 3.0

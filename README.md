@@ -101,6 +101,42 @@ Opciones: `--paso N` (incremento inicial, 0.25–2.0), `--hz N` (frecuencia del 
 4. Llevar una articulación a su límite y verificar que se detiene sin golpe.
 5. `wrist_roll` con `T`/`G`: ahora gira a la misma velocidad que el resto y se detiene en el clamp (−95, 95).
 
+## Servidor WebSocket — fase (a): transporte + watchdog
+
+Teleoperación por red reutilizando el mismo `bucle_control` (hereda clamp, correa, guardia de dirección, paro/rearme). **Requiere una dependencia nueva** en el entorno:
+
+```bash
+conda activate lerobot
+pip install aiohttp
+```
+
+### Arrancar el servidor (laptop Linux)
+
+```bash
+conda activate lerobot
+cd ~/brazo_teleop
+export BRAZO_TOKEN='un-token-largo-y-unico'   # OBLIGATORIO: sin token no arranca
+python servidor_ws.py                          # escucha solo en 127.0.0.1
+python servidor_ws.py --host 100.72.226.69     # expone al tailnet (para probar desde Windows)
+```
+
+**Seguridad remota:** en remoto NADIE sostiene el brazo. Déjalo en **posición segura** (bajo/plegado) antes de operar y antes de apagar el servidor — al apagar (Ctrl+C) el torque se corta tras un aviso de 3 s y el brazo cae. El **watchdog** congela el brazo (deltas cero, torque activo sosteniendo) si el controlador deja de mandar mensajes por más de 500 ms o su conexión se cierra; **nunca** corta torque — eso es solo del PARO explícito.
+
+**Roles:** el primer cliente autenticado es el **controlador**; los demás entran como **espectadores** (solo lectura). Excepción deliberada de seguridad: el **PARO se acepta de cualquier cliente autenticado** (quien esté viendo el brazo debe poder detenerlo); el rearme, solo del controlador.
+
+### Cliente de prueba (fase a)
+
+Desde el propio laptop u otra máquina del tailnet (necesita `aiohttp` y los `.py` del proyecto):
+
+```bash
+python cliente_prueba.py --token 'el-token'                                # localhost
+python cliente_prueba.py --url ws://100.72.226.69:8765/ws --token 'el-token'
+```
+
+Comandos: `m <motor|1-6> <+|->` (mantener), `s` (soltar todo), `mover <motor> <+|-> <seg>`, `paro`, `rearmar`, `paso <v>`, `salir` — y los dos de la **prueba del watchdog**: `congelar` (pausa el heartbeat con el socket abierto → el brazo debe congelarse en <1 s; `latir` reanuda) y `matar` (mata el proceso de golpe → el servidor suelta los controles al detectar el cierre).
+
+**Secuencia de validación de la fase (a):** (1) `mover 4 + 1` mueve wrist_flex y se detiene; (2) `paro` corta torque y `rearmar` recupera sin salto; (3) con `m 3 +` activo, `congelar` → el brazo se detiene en <1 s con torque puesto; (4) de nuevo moviéndose, `matar` → ídem. Reporta latencia percibida y cualquier movimiento brusco.
+
 ## Estructura
 
 | Archivo | Rol |
@@ -113,6 +149,10 @@ Opciones: `--paso N` (incremento inicial, 0.25–2.0), `--hz N` (frecuencia del 
 | `teclado.py` | `FuenteTeclado`: stdin en crudo vía termios, sin dependencias, funciona por SSH |
 | `v1_monitor.py` | V1: monitor de solo lectura |
 | `v2_teleop_teclado.py` | V2: control por teclado |
+| `config_ws.py` | Constantes de la capa de red (watchdog, heartbeat, token, bind) |
+| `fuente_ws.py` | `FuenteWebSocket`: buffer thread-safe + watchdog (misma interfaz que el teclado) |
+| `servidor_ws.py` | Servidor HTTP+WS: hilo de control + hilo de red, token, roles, cierre limpio |
+| `cliente_prueba.py` | Cliente de consola de la fase (a), con las pruebas del watchdog |
 | `rangos_observados.json` | Generado por V1 al salir: mín/máx real por articulación |
 
 ## Camino al control remoto (siguiente iteración)

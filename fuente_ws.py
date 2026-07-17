@@ -1,0 +1,181 @@
+"""FuenteWebSocket: fuente de comandos alimentada por la red (thread-safe).
+
+El hilo de RED (asyncio) escribe bajo lock el estado de mando: controles
+activos, flags de paro/rearme/salir, paso y el instante del último mensaje
+del controlador. El hilo de CONTROL llama sondear() a ~15 Hz y deriva los
+deltas, exactamente igual que FuenteTeclado convierte teclas mantenidas.
+
+WATCHDOG / HOMBRE-MUERTO (regla #1 del brief):
+- Si no llegó ningún mensaje del controlador en `watchdog_ms`, o no hay
+  controlador conectado, sondear() devuelve deltas CERO y vacía los
+  controles activos (un paquete tardío no reanuda un movimiento).
+- El brazo se CONGELA en su lugar: el torque sigue ACTIVO sosteniendo la
+  posición. El watchdog NUNCA corta el torque — cortar torque dejaría caer
+  el brazo, y eso es exclusivo del PARO explícito.
+
+Toda la seguridad física (clamp, correa, guardia de dirección,
+max_relative_target, paro/rearme) la aplica bucle_control: esta fuente solo
+produce Comandos, nunca toca el robot.
+"""
+
+import threading
+import time
+
+from config import MOTORES, PASO_INICIAL, PASO_MAX, PASO_MIN
+from config_ws import WATCHDOG_MS
+from nucleo import Comando, EstadoBrazo, FuenteDeComandos
+
+
+class FuenteWebSocket(FuenteDeComandos):
+    def __init__(self, paso: float = PASO_INICIAL, watchdog_ms: int = WATCHDOG_MS):
+        self._lock = threading.Lock()
+        # --- estado de mando (escribe la red, lee el control) ---
+        self._activos: set = set()          # {(motor, direccion)}
+        self._paro = False
+        self._rearmar = False
+        self._salir = False
+        self._paso = float(paso)
+        self._watchdog_s = watchdog_ms / 1000.0
+        self._hay_controlador = False
+        self._ultimo_mensaje = None         # monotonic; None = sin controlador
+        self._watchdog_disparado = False
+        # --- estado del brazo (escribe el control, lee la red) ---
+        self._ultimo_estado: EstadoBrazo | None = None
+
+    # ------------------------------------------------------------------
+    # Lado RED (hilo asyncio) — todo bajo lock, nunca toca el robot
+    # ------------------------------------------------------------------
+
+    def controlador_conectado(self) -> None:
+        with self._lock:
+            self._hay_controlador = True
+            self._activos.clear()
+            self._ultimo_mensaje = time.monotonic()
+            self._watchdog_disparado = False
+
+    def controlador_desconectado(self) -> None:
+        """Al cerrarse el WS del controlador: deltas cero DE INMEDIATO (sin
+        esperar al timeout). El estado de paro del núcleo no se toca."""
+        with self._lock:
+            self._hay_controlador = False
+            self._activos.clear()
+            self._ultimo_mensaje = None
+
+    def latido(self) -> None:
+        """Heartbeat del controlador: mantiene vivo el control sin mover."""
+        with self._lock:
+            self._ultimo_mensaje = time.monotonic()
+
+    def set_control(self, motor: str, direccion: int, activo: bool) -> str | None:
+        """Marca/desmarca un control activo. Devuelve mensaje de error o None."""
+        if motor not in MOTORES:
+            return f"motor desconocido: {motor!r}"
+        if direccion not in (-1, 1):
+            return f"dir debe ser -1 o 1 (recibido {direccion!r})"
+        with self._lock:
+            self._ultimo_mensaje = time.monotonic()
+            if activo:
+                self._activos.add((motor, direccion))
+            else:
+                self._activos.discard((motor, direccion))
+        return None
+
+    def soltar_todo(self) -> None:
+        with self._lock:
+            self._ultimo_mensaje = time.monotonic()
+            self._activos.clear()
+
+    def pedir_paro(self) -> None:
+        """Paro de emergencia. También suelta todos los controles activos."""
+        with self._lock:
+            self._ultimo_mensaje = time.monotonic()
+            self._paro = True
+            self._activos.clear()
+
+    def pedir_rearmar(self) -> None:
+        with self._lock:
+            self._ultimo_mensaje = time.monotonic()
+            self._rearmar = True
+
+    def fijar_paso(self, valor) -> float:
+        """Ajusta el paso con clamp a PASO_MIN..PASO_MAX. Devuelve el aplicado."""
+        try:
+            valor = float(valor)
+        except (TypeError, ValueError):
+            with self._lock:
+                return self._paso
+        if valor != valor:  # NaN
+            with self._lock:
+                return self._paso
+        valor = min(PASO_MAX, max(PASO_MIN, valor))
+        with self._lock:
+            self._ultimo_mensaje = time.monotonic()
+            self._paso = valor
+        return valor
+
+    def pedir_salir(self) -> None:
+        """Apagado del servidor: el bucle de control termina limpiamente."""
+        with self._lock:
+            self._salir = True
+
+    def instantanea(self) -> dict | None:
+        """Último estado del brazo para publicar al navegador (o None)."""
+        with self._lock:
+            e = self._ultimo_estado
+            if e is None:
+                return None
+            return {
+                "posiciones": dict(e.posiciones),
+                "objetivo": dict(e.objetivo),
+                "paro": e.paro,
+                "paso": self._paso,
+                "hay_controlador": self._hay_controlador,
+            }
+
+    # ------------------------------------------------------------------
+    # Lado CONTROL (hilo del bucle) — llamado a ~15 Hz por bucle_control
+    # ------------------------------------------------------------------
+
+    def sondear(self, estado: EstadoBrazo) -> Comando:
+        cmd = Comando()
+        with self._lock:
+            self._ultimo_estado = estado  # bucle_control entrega dicts frescos
+
+            if self._salir:
+                cmd.salir = True
+                return cmd
+            if self._paro:
+                cmd.paro = True
+                self._paro = False  # consumido; el núcleo latchea su propio paro
+            if self._rearmar:
+                cmd.rearmar = True
+                self._rearmar = False
+
+            vivo = (
+                self._hay_controlador
+                and self._ultimo_mensaje is not None
+                and (time.monotonic() - self._ultimo_mensaje) <= self._watchdog_s
+            )
+            if vivo:
+                if self._watchdog_disparado:
+                    self._watchdog_disparado = False
+                    cmd.avisos.append("Watchdog recuperado: el controlador volvió a latir.")
+                for motor, direccion in self._activos:
+                    cmd.deltas[motor] = cmd.deltas.get(motor, 0.0) + direccion * self._paso
+            else:
+                if self._activos:
+                    # Defensivo: vaciar para que un paquete tardío no reanude.
+                    self._activos.clear()
+                if (self._hay_controlador and self._ultimo_mensaje is not None
+                        and not self._watchdog_disparado):
+                    self._watchdog_disparado = True
+                    cmd.avisos.append(
+                        "⚠ WATCHDOG: sin mensajes del controlador; brazo CONGELADO "
+                        "en su posición (torque sigue activo)."
+                    )
+        return cmd
+
+    def descripcion_paso(self) -> str:
+        with self._lock:
+            quien = "controlador" if self._hay_controlador else "sin controlador"
+            return f"paso {self._paso:.2f} | ws:{quien}"

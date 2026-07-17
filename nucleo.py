@@ -200,13 +200,18 @@ def _imprimir_bloque(pos, objetivo, limites, n, paro, texto_paso, linea_vitales,
 # ---------------------------------------------------------------------------
 
 def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
-                  limites: dict | None = None, correa: float = CORREA_MAX) -> None:
+                  limites: dict | None = None, correa: float = CORREA_MAX,
+                  mostrar_display: bool = True) -> None:
     """Bucle genérico: leer -> sondear fuente -> deltas acotados -> enviar.
 
     Seguridad por capas: cambio de objetivo <= |delta| por tick y en el
     sentido del delta; clamp a `limites`; correa por motor contra la posición
     real; max_relative_target de LeRobot en cada envío; paro de emergencia
     con prioridad absoluta.
+
+    mostrar_display=False (modo servidor) omite SOLO el bloque ANSI que se
+    redibuja cada tick — que pelearía con los logs del servidor —; todos los
+    prints de eventos (paro, watchdog, alertas, fallos) se conservan.
     """
     if limites is None:
         limites = LIMITES
@@ -376,9 +381,10 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
                 bloque_en_pantalla = False
 
         # 5) Display
-        _imprimir_bloque(pos, objetivo, limites, n, paro,
-                         fuente.descripcion_paso(), linea_vitales,
-                         subir=bloque_en_pantalla)
-        bloque_en_pantalla = True
+        if mostrar_display:
+            _imprimir_bloque(pos, objetivo, limites, n, paro,
+                             fuente.descripcion_paso(), linea_vitales,
+                             subir=bloque_en_pantalla)
+            bloque_en_pantalla = True
 
         esperar_siguiente_tick()
