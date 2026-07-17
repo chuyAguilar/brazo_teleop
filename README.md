@@ -4,7 +4,8 @@ Control del brazo follower, construido por capas validadas:
 
 - **V1: monitor de solo lectura — VALIDADA en hardware (2026-07-15).** Sus rangos reales ya están integrados en `config.py`.
 - **V2: control por teclado — VALIDADA en hardware (2026-07-15)**, incluida la escala de `wrist_roll`. Su bucle (`nucleo.py`) es el núcleo que reutilizan las capas siguientes.
-- **Servidor WebSocket — fase (a), esta entrega: pendiente de primera prueba en hardware.** Teleoperación por red con watchdog; sigue la secuencia de validación de su sección.
+- **Servidor WebSocket — fase (a): VALIDADA en hardware (2026-07-17)**, watchdog incluido.
+- **Página web — fase (b), esta entrega: pendiente de primera sesión con el brazo físico.** Panel en el navegador (`web/index.html`), validado E2E contra el servidor real con brazo simulado; sigue su secuencia de validación.
 
 ## ⚠️ SEGURIDAD — leer antes de conectar nada
 
@@ -158,6 +159,18 @@ Con el servidor corriendo, abre **`http://<IP-del-servidor>:8765/`** en cualquie
 - **Paso** ajustable con el rango que anuncia el servidor.
 - Si la conexión se cae: la página suelta todo, marca DESCONECTADO y el watchdog del servidor congela el brazo. Reconexión manual con «Conectar».
 - Como **espectador** (ya hay controlador): controles deshabilitados con aviso; ves las posiciones en vivo y puedes dar PARO.
+- Si los datos del servidor dejan de llegar >1,5 s, la página **suelta los controles y bloquea el movimiento** (banner ámbar): nunca se pilota a ciegas con las posiciones congeladas.
+
+**Secuencia de validación de la fase (b)** (servidor con `--paso 0.25 --host 100.72.226.69`; brazo en posición baja/plegada):
+
+1. Abrir `http://100.72.226.69:8765/` desde Windows, conectar con el token → indicador verde «CONTROLAS el brazo».
+2. Mantener/soltar cada articulación (`+`/`−`): se mueve mientras pulsas y se congela al soltar; la barra y el número siguen la posición.
+3. **⛔ PARO** (recuerda: el brazo cae) → banner rojo; **Rearmar** → recupera sin salto y sin ningún movimiento espontáneo.
+4. Abrir una **segunda pestaña**, conectar → espectador: no puede mover, ve posiciones, y su **PARO sí corta** (rearma desde la primera pestaña).
+5. **Cerrar la pestaña del controlador de golpe con un movimiento activo** → en la consola del servidor: `controlador desconectado: controles sueltos`; el brazo se congela en <1 s. Reconectar: vuelve a ser controlador.
+6. En móvil (opcional): mismo flujo con toque.
+
+Reporta latencia percibida, cualquier movimiento no ordenado (especialmente tras un rearme) y los mensajes del servidor.
 
 **Secuencia de validación de la fase (a)** (primera sesión con `--paso 0.25` en el servidor):
 
@@ -184,6 +197,7 @@ Reporta latencia percibida, los mensajes del servidor y cualquier movimiento bru
 | `fuente_ws.py` | `FuenteWebSocket`: buffer thread-safe + watchdog (misma interfaz que el teclado) |
 | `servidor_ws.py` | Servidor HTTP+WS: hilo de control + hilo de red, token, roles, cierre limpio |
 | `cliente_prueba.py` | Cliente de consola de la fase (a), con las pruebas del watchdog |
+| `web/index.html` | Página de teleoperación (fase b): panel autocontenido HTML+CSS+JS servido por `servidor_ws.py`, sin dependencias externas |
 | `rangos_observados.json` | Generado por V1 al salir: mín/máx real por articulación |
 
 ## Próximo

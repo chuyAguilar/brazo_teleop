@@ -43,6 +43,7 @@
     border:1px solid var(--borde); border-radius:8px; padding:10px 12px;
     font-size:1rem;
   }
+  input[type=password]:disabled{ opacity:.5 }
   button{
     font:inherit; color:var(--texto); background:#243040;
     border:1px solid var(--borde); border-radius:8px; padding:10px 16px;
@@ -100,6 +101,7 @@
   #btn-paro{
     flex:2; height:64px; font-size:1.25rem; font-weight:800;
     background:#a4211a; border-color:#d0342c; letter-spacing:.5px;
+    touch-action:none; /* un toque con deslizamiento NO debe perderse en scroll */
   }
   #btn-paro:active:not(:disabled){ background:#d0342c }
   #btn-rearmar{ flex:1; height:64px; background:#1f4d2e; border-color:#2f7a48 }
@@ -127,15 +129,17 @@
 </section>
 
 <div id="banner-espectador" class="banner" hidden>
-  👁 Modo <strong>ESPECTADOR</strong> (solo lectura): otro operador tiene el
-  control. El botón de PARO sí funciona. <span id="nota-controlador"></span>
+  👁 Modo <strong>ESPECTADOR</strong> (solo lectura). El botón de PARO sí
+  funciona. <span id="nota-controlador"></span>
 </div>
 <div id="banner-paro" class="banner" hidden>
   ⛔ PARO ACTIVO: torque cortado, el brazo está suelto. Pulsa «Rearmar» para
   recuperar el control (el objetivo se toma de la posición actual, sin saltos).
 </div>
 <div id="banner-datos" class="banner" hidden>
-  ⚠ Sin datos del servidor desde hace más de 1,5 s…
+  ⚠ Sin datos del servidor desde hace más de 1,5 s — posible corte de red: tus
+  órdenes pueden no estar llegando. Controles soltados; el watchdog del
+  servidor congela el brazo.
 </div>
 
 <section id="articulaciones" class="tarjeta" hidden></section>
@@ -161,11 +165,20 @@
    Habla el protocolo JSON de servidor_ws.py:
      -> {type:auth|ping|control|soltar_todo|paro|rearmar|paso}
      <- {type:bienvenida|estado|error}
+
    Reglas de seguridad del lado cliente:
-   - heartbeat cada ~100 ms SOLO mientras el socket está abierto;
-   - al caer el socket (o perder el foco/visibilidad) se sueltan TODOS los
-     controles localmente — el watchdog del servidor congela el brazo igual;
-   - los botones de movimiento solo mandan mientras se MANTIENEN pulsados. */
+   - heartbeat SOLO mientras el socket está abierto Y la pestaña visible
+     (adaptado al heartbeat_ms/watchdog_ms que anuncia la bienvenida);
+   - al caer el socket, ocultarse la pestaña o perder el foco se sueltan
+     TODOS los controles — también EN EL SERVIDOR (soltar_todo) si somos
+     el controlador: un {control,active:true} que hubiera llegado tras un
+     paro no debe quedar fantasma en el servidor;
+   - «Rearmar» manda soltar_todo ANTES de rearmar (el WebSocket es FIFO:
+     garantiza cero controles activos en el instante del rearme);
+   - los botones de movimiento no se habilitan hasta el PRIMER «estado»
+     (la bienvenida no informa si el núcleo está en paro), y se
+     deshabilitan si los datos del servidor se quedan viejos (>1,5 s):
+     nunca se pilota a ciegas. */
 
 const NOMBRES = {
   shoulder_pan:  "Base (giro)",
@@ -194,15 +207,20 @@ let filas = {};                 // motor -> {valor, marca}
 let pulsados = new Set();       // "motor:dir" actualmente mantenidos
 let timerLatido = null;
 let timerFrescura = null;
+let timerConexion = null;
+let latidoMs = 100;
 let ultimoEstado = 0;
 let paroActivo = false;
+let primerEstado = false;       // los controles no se habilitan antes
+let datosViejos = false;        // estado del servidor con >1,5 s de antigüedad
 let ajustandoPaso = false;
 let desconexionPedida = false;
-let ultimoErrorServidor = null;   // {texto, ts}: para no pisarlo al cerrarse
+let huboApertura = false;       // distingue "no se pudo conectar" de "se cayó"
+let ultimoErrorServidor = null; // {texto, ts}: para no pisarlo al cerrarse
 
 function enviar(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
-    try { ws.send(JSON.stringify(obj)); } catch (e) { /* el cierre lo maneja onclose */ }
+    try { ws.send(JSON.stringify(obj)); } catch (e) { /* onclose lo maneja */ }
   }
 }
 
@@ -211,6 +229,31 @@ function avisar(texto) { ui.mensaje.textContent = texto; }
 function ponerConexion(clase, texto) {
   ui.punto.className = clase;
   ui.conexionTexto.textContent = texto;
+}
+
+/* Punto ÚNICO de habilitación de la interfaz: evita carreras entre
+   bienvenida, estado, paro y frescura de datos. */
+function actualizarHabilitacion() {
+  const puedeMover = rol === "controlador" && !paroActivo
+                     && primerEstado && !datosViejos;
+  for (const btn of document.querySelectorAll(".btn-mover")) {
+    btn.disabled = !puedeMover;
+  }
+  ui.paso.disabled = rol !== "controlador";
+  ui.btnParo.disabled = !(ws && rol);      // cualquier rol conectado puede PARAR
+  ui.btnRearmar.disabled = !(rol === "controlador" && paroActivo);
+}
+
+/* ---------------- heartbeat ---------------- */
+
+function arrancarLatido(ms) {
+  clearInterval(timerLatido);
+  timerLatido = setInterval(() => enviar({ type: "ping" }), ms);
+}
+
+function pararLatido() {
+  clearInterval(timerLatido);
+  timerLatido = null;
 }
 
 /* ---------------- conexión ---------------- */
@@ -223,18 +266,31 @@ function conectar() {
     return;
   }
   desconexionPedida = false;
+  huboApertura = false;
+  ultimoErrorServidor = null;
   const esquema = location.protocol === "https:" ? "wss://" : "ws://";
   ws = new WebSocket(esquema + location.host + "/ws");
   ponerConexion("", "conectando…");
-  ui.btnConectar.disabled = true;
+  // El botón queda habilitado como «Cancelar»: contra un host que no responde
+  // el navegador puede tardar >30 s en rendirse y hay que poder abortar.
+  ui.btnConectar.textContent = "Cancelar";
   avisar("");
+  timerConexion = setTimeout(() => {
+    if (ws && ws.readyState === WebSocket.CONNECTING) {
+      avisar("El servidor no responde (timeout).");
+      try { ws.close(); } catch (e) {}
+    }
+  }, 8000);
 
   ws.onopen = () => {
+    clearTimeout(timerConexion); timerConexion = null;
+    huboApertura = true;
     enviar({ type: "auth", token: token });
-    // El heartbeat arranca ya: mantiene vivo el watchdog del servidor.
-    timerLatido = setInterval(() => enviar({ type: "ping" }), 100);
+    latidoMs = 100;               // valor puente hasta que llegue la bienvenida
+    arrancarLatido(latidoMs);
     ui.btnConectar.textContent = "Desconectar";
-    ui.btnConectar.disabled = false;
+    ui.token.disabled = true;     // en móvil, enfocarlo abriría el teclado en
+                                  // pantalla y taparía la barra fija de PARO
   };
 
   ws.onmessage = (ev) => {
@@ -254,23 +310,29 @@ function conectar() {
 
 function desconectar() {
   desconexionPedida = true;
-  soltarTodoLocal(false);   // el socket se va a cerrar: no hace falta avisar
+  soltarTodoLocal(true);
   if (ws) { try { ws.close(); } catch (e) {} }
 }
 
 function alCerrarse() {
-  clearInterval(timerLatido); timerLatido = null;
+  pararLatido();
   clearInterval(timerFrescura); timerFrescura = null;
+  clearTimeout(timerConexion); timerConexion = null;
   pulsados.clear();
-  ws = null; rol = null; paroActivo = false;
+  ws = null; rol = null;
+  paroActivo = false; primerEstado = false; datosViejos = false;
+  ajustandoPaso = false;
   ponerConexion(desconexionPedida ? "" : "rojo",
                 desconexionPedida ? "sin conectar" : "DESCONECTADO");
   if (!desconexionPedida) {
-    // Si el servidor explicó el cierre (p. ej. "token inválido") hace un
-    // instante, ese mensaje manda; el genérico no debe pisarlo.
+    // Prioridad del mensaje: (1) el motivo que dio el servidor hace un
+    // instante (p. ej. "token inválido"); (2) nunca llegó a abrir: no hay
+    // servidor que prometa watchdog; (3) genérico de sesión caída.
     if (ultimoErrorServidor && Date.now() - ultimoErrorServidor.ts < 2000) {
-      avisar("Servidor: " + ultimoErrorServidor.texto +
-             " — conexión cerrada.");
+      avisar("Servidor: " + ultimoErrorServidor.texto + " — conexión cerrada.");
+    } else if (!huboApertura) {
+      avisar("No se pudo conectar al servidor (¿sigue arrancado?). " +
+             "Pulsa «Conectar» para reintentar.");
     } else {
       avisar("Conexión perdida. El watchdog del servidor congela el brazo. " +
              "Pulsa «Conectar» para reintentar.");
@@ -278,12 +340,11 @@ function alCerrarse() {
   }
   ui.btnConectar.textContent = "Conectar";
   ui.btnConectar.disabled = false;
-  ui.btnParo.disabled = true;
-  ui.btnRearmar.disabled = true;
+  ui.token.disabled = false;
   ui.bannerEspectador.hidden = true;
   ui.bannerParo.hidden = true;
   ui.bannerDatos.hidden = true;
-  ponerControlesActivos(false);
+  actualizarHabilitacion();
 }
 
 ui.btnConectar.addEventListener("click", () => {
@@ -302,20 +363,35 @@ function alRecibirBienvenida(b) {
   ui.articulaciones.hidden = false;
   ui.tarjetaPaso.hidden = false;
   ui.paso.min = b.paso_min; ui.paso.max = b.paso_max;
-  ui.btnParo.disabled = false;      // el PARO vale para cualquier rol
+
+  // Cadencia real del heartbeat: la que anuncia el servidor, acotada para
+  // conservar margen frente a su watchdog (>=5 pings por ventana).
+  latidoMs = Math.max(20, Math.min(Number(b.heartbeat_ms) || 100,
+                                   (Number(b.watchdog_ms) || 500) / 5));
+  if (!document.hidden) arrancarLatido(latidoMs);
 
   if (rol === "controlador") {
     ponerConexion("verde", "conectado — CONTROLAS el brazo");
     ui.bannerEspectador.hidden = true;
-    ponerControlesActivos(true);
   } else {
     ponerConexion("verde", "conectado — espectador");
     ui.bannerEspectador.hidden = false;
-    ponerControlesActivos(false);
+    ui.notaControlador.textContent = "";
   }
+  // primerEstado sigue false: los botones de movimiento no se habilitan
+  // hasta el primer "estado" (la bienvenida no dice si el núcleo está en paro).
+  actualizarHabilitacion();
+
   ultimoEstado = Date.now();
+  clearInterval(timerFrescura);
   timerFrescura = setInterval(() => {
-    ui.bannerDatos.hidden = !(ws && Date.now() - ultimoEstado > 1500);
+    const viejos = Boolean(ws) && Date.now() - ultimoEstado > 1500;
+    ui.bannerDatos.hidden = !viejos;
+    if (viejos && !datosViejos) {
+      datosViejos = true;
+      soltarTodoLocal(true);     // nunca pilotar a ciegas
+      actualizarHabilitacion();
+    }
   }, 500);
 }
 
@@ -363,6 +439,7 @@ function crearBotonMover(motor, dir, texto) {
   btn.textContent = texto;
   btn.dataset.motor = motor;
   btn.dataset.dir = String(dir);
+  btn.disabled = true;   // hasta el primer "estado"
   // Pointer Events cubren mouse y toque con una sola API.
   btn.addEventListener("pointerdown", (e) => { e.preventDefault(); presionar(motor, dir); });
   for (const ev of ["pointerup", "pointercancel", "pointerleave"]) {
@@ -372,19 +449,10 @@ function crearBotonMover(motor, dir, texto) {
   return btn;
 }
 
-function ponerControlesActivos(activos) {
-  for (const btn of document.querySelectorAll(".btn-mover")) {
-    btn.disabled = !activos;
-  }
-  ui.paso.disabled = !activos;
-  // Rearmar: solo controlador y solo en paro (se refresca con cada estado)
-  ui.btnRearmar.disabled = !(activos && paroActivo);
-}
-
 /* ---------------- mantener pulsado ---------------- */
 
 function presionar(motor, dir) {
-  if (rol !== "controlador" || paroActivo) return;
+  if (rol !== "controlador" || paroActivo || !primerEstado || datosViejos) return;
   const clave = motor + ":" + dir;
   if (pulsados.has(clave)) return;
   pulsados.add(clave);
@@ -398,26 +466,51 @@ function soltar(motor, dir) {
   enviar({ type: "control", motor: motor, dir: dir, active: false });
 }
 
+/* Suelta todo localmente y, si somos el CONTROLADOR, también en el servidor:
+   un {control,active:true} que hubiera entrado tras un paro (o que perdiera
+   su release) no debe quedar fantasma en _activos. Para un espectador no se
+   envía nada: el servidor se lo rechazaría con un error espurio. */
 function soltarTodoLocal(avisarServidor) {
   pulsados.clear();
-  if (avisarServidor) enviar({ type: "soltar_todo" });
+  if (avisarServidor && rol === "controlador") enviar({ type: "soltar_todo" });
 }
 
 // Si la pestaña pierde el foco o se oculta, soltar todo: nada de controles
-// "pegados" porque el pointerup se perdió al cambiar de ventana.
+// "pegados" porque el pointerup se perdió al cambiar de ventana. Con la
+// pestaña OCULTA además se pausa el heartbeat: el navegador estrangularía el
+// timer a ~1 Hz y haría oscilar el watchdog del servidor (spam de avisos);
+// mejor un congelado limpio y una recuperación limpia al volver.
 window.addEventListener("blur", () => soltarTodoLocal(true));
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) soltarTodoLocal(true);
+  if (document.hidden) {
+    soltarTodoLocal(true);
+    pararLatido();
+  } else if (ws && ws.readyState === WebSocket.OPEN) {
+    arrancarLatido(latidoMs);
+  }
 });
 window.addEventListener("pagehide", () => soltarTodoLocal(true));
 
 /* ---------------- paro / rearme / paso ---------------- */
 
-ui.btnParo.addEventListener("click", () => {
-  soltarTodoLocal(false);
+function mandarParo() {
+  soltarTodoLocal(false);   // el paro del servidor ya vacía sus activos
   enviar({ type: "paro" });
+  avisar("PARO enviado — esperando confirmación del servidor…");
+}
+// El PARO dispara en pointerdown (no en click): en un gesto de pánico con
+// deslizamiento el navegador puede tragarse el click, y click llega al
+// SOLTAR — tarde para un botón de emergencia. click queda como respaldo
+// (repetir el paro es inocuo).
+ui.btnParo.addEventListener("pointerdown", (e) => { e.preventDefault(); mandarParo(); });
+ui.btnParo.addEventListener("click", mandarParo);
+
+ui.btnRearmar.addEventListener("click", () => {
+  // soltar_todo ANTES de rearmar, por el mismo socket (FIFO): garantiza que
+  // no hay ningún control fantasma activo en el instante del rearme.
+  soltarTodoLocal(true);
+  enviar({ type: "rearmar" });
 });
-ui.btnRearmar.addEventListener("click", () => enviar({ type: "rearmar" }));
 
 ui.paso.addEventListener("input", () => {
   ajustandoPaso = true;
@@ -432,6 +525,11 @@ ui.paso.addEventListener("change", () => {
 
 function alRecibirEstado(e) {
   ultimoEstado = Date.now();
+  const primeraVez = !primerEstado;
+  primerEstado = true;
+  const habiaDatosViejos = datosViejos;
+  datosViejos = false;
+  if (habiaDatosViejos) ui.bannerDatos.hidden = true;
 
   const posiciones = e.posiciones || {};
   for (const motor in filas) {
@@ -448,10 +546,11 @@ function alRecibirEstado(e) {
   const paroAntes = paroActivo;
   paroActivo = Boolean(e.paro);
   ui.bannerParo.hidden = !paroActivo;
-  if (paroActivo !== paroAntes) {
-    if (paroActivo) soltarTodoLocal(false);
-    ponerControlesActivos(rol === "controlador" && !paroActivo);
-    ui.btnRearmar.disabled = !(rol === "controlador" && paroActivo);
+  if (paroActivo && !paroAntes) {
+    // Entramos en paro: soltar también EN EL SERVIDOR — un control que
+    // hubiera llegado después del paro no debe sobrevivir como fantasma.
+    soltarTodoLocal(true);
+    avisar("");   // limpia el "PARO enviado…": el banner ya confirma
   }
 
   if (!ajustandoPaso && typeof e.paso === "number") {
@@ -461,7 +560,12 @@ function alRecibirEstado(e) {
 
   if (rol === "espectador") {
     ui.notaControlador.textContent = e.hay_controlador
-      ? "" : "Ahora mismo no hay controlador: reconecta para tomar el control.";
+      ? "Otro operador tiene el control."
+      : "Ahora mismo no hay controlador: reconecta para tomar el control.";
+  }
+
+  if (primeraVez || paroActivo !== paroAntes || habiaDatosViejos) {
+    actualizarHabilitacion();
   }
 }
 </script>
