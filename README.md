@@ -84,12 +84,12 @@ Capas de seguridad del bucle (`nucleo.py`):
 
 1. **Clamp** a los límites reales observados en V1, con margen hacia el centro del 5% (1% en el gripper, para no perder cierre). Tabla en `config.py:LIMITES`. Si una articulación arranca fuera de los límites (reposando en un tope), **reentra gradualmente** al ritmo del paso — nunca salta.
 2. **Cambio máximo por tick = el paso**, siempre en el sentido de la tecla.
-3. **Correa**: el objetivo nunca se adelanta a la posición real más de ±12 unidades (±1 en `wrist_roll`) — si una articulación se atasca o choca, el objetivo deja de avanzar.
+3. **Correa**: el objetivo nunca se adelanta a la posición real más de ±12 unidades — si una articulación se atasca o choca, el objetivo deja de avanzar.
 4. **`max_relative_target=8`** de LeRobot recorta además cada envío.
 5. **Paro de emergencia** con `ESPACIO` (prioridad absoluta: anula cualquier otra orden del mismo instante y se reintenta si el bus falló); rearme explícito con `X`.
 6. Al salir con torque activo, pide **Enter con el brazo sostenido** antes de desconectar (al desconectar el torque se apaga y el brazo cae).
 
-**Caso especial `wrist_roll`**: es rotación continua, excluida de la calibración, y su rango observado en V1 (−0.27..0.17) no sirve como límite. Va **sin clamp duro**, con **paso muy reducido (×0.05)** y correa de ±1. El arranque imprime su `norm mode` real como diagnóstico.
+**`wrist_roll`** es rotación continua (sin topes mecánicos), pero está en la **misma escala −100..100** que el resto (`norm mode RANGE_M100_100`, confirmado en hardware). Se maneja igual que las demás articulaciones: mismo paso, misma correa, con un **clamp manual de (−95, 95)** que le deja casi una vuelta completa de forma segura (`config.py:LIMITES_MANUALES`).
 
 Opciones: `--paso N` (incremento inicial, 0.25–2.0), `--hz N` (frecuencia del bucle, 5–30, por defecto 15), `--sin-preflight`.
 
@@ -99,7 +99,7 @@ Opciones: `--paso N` (incremento inicial, 0.25–2.0), `--hz N` (frecuencia del 
 2. Una sola articulación con `--paso 0.25`.
 3. El resto de articulaciones.
 4. Llevar una articulación a su límite y verificar que se detiene sin golpe.
-5. `wrist_roll` al final: baja el paso al mínimo (pulsa `1` dos veces → efectivo 0.0125 en esta articulación), da **un toque corto** de `T` y observa cuántos grados gira. **Pega en el chat** la línea `Diagnóstico wrist_roll norm mode` del arranque junto con lo observado, para fijar el factor definitivo.
+5. `wrist_roll` con `T`/`G`: ahora gira a la misma velocidad que el resto y se detiene en el clamp (−95, 95).
 
 ## Estructura
 

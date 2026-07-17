@@ -84,10 +84,19 @@ RANGOS_OBSERVADOS = {
     "shoulder_lift": (-100.0, 87.4),
     "elbow_flex": (-95.78, 98.72),
     "wrist_flex": (-100.0, 100.0),
-    # wrist_roll: rotación CONTINUA, excluida de la calibración. Su rango
-    # observado (-0.27..0.17) NO sirve como límite (la dejaría inmóvil):
-    # se trata aparte (sin clamp duro, paso reducido; ver LIMITES/PASO_FACTOR).
+    # wrist_roll: rotación CONTINUA (sin topes mecánicos), excluida de la
+    # calibración, pero confirmada en la misma escala -100..100 (norm mode
+    # RANGE_M100_100, validado en hardware 2026-07-15). Su rango V1 observado
+    # (-0.27..0.17) reflejaba solo el giro de prueba, no un tope: NO se usa.
+    # El límite se fija a mano en LIMITES_MANUALES (una vuelta casi completa).
     "gripper": (0.2, 100.0),
+}
+
+# Límites fijados a mano (no derivados de RANGOS_OBSERVADOS). wrist_roll es
+# rotación continua sin topes: -100..100 ~ una vuelta; (-95, 95) le da casi
+# una vuelta completa de forma segura y consistente con las demás.
+LIMITES_MANUALES = {
+    "wrist_roll": (-95.0, 95.0),
 }
 
 # Margen de seguridad hacia el centro en cada extremo (fracción de la amplitud).
@@ -102,10 +111,10 @@ def _con_margen(motor: str, minimo: float, maximo: float) -> tuple[float, float]
     return (round(minimo + margen, 2), round(maximo - margen, 2))
 
 
-# Límites efectivos de la V2 por articulación; None = sin clamp duro
-# (wrist_roll: la correa del bucle sigue acotando el objetivo a la posición real).
+# Límites efectivos de la V2 por articulación (clamp duro). Derivados del
+# rango observado con margen, más los fijados a mano (wrist_roll).
 LIMITES: dict = {m: _con_margen(m, *r) for m, r in RANGOS_OBSERVADOS.items()}
-LIMITES["wrist_roll"] = None
+LIMITES.update(LIMITES_MANUALES)
 
 # --- V2: control por teclado ---
 
@@ -116,10 +125,9 @@ PASO_INICIAL = 1.0
 PASO_MIN = 0.25
 PASO_MAX = 2.0  # techo de velocidad comandada: con 3 eventos/tick y 15 Hz, <=90 u/s
 
-# Factor de paso por motor. wrist_roll: su escala real es DESCONOCIDA (los
-# datos de V1 sugieren ~0.2-0.4 unidades por vuelta): paso muy reducido
-# hasta confirmarla en hardware.
-PASO_FACTOR = {"wrist_roll": 0.05}
+# Factor de paso por motor (1.0 por defecto). Vacío: todas las articulaciones,
+# incluida wrist_roll (escala -100..100 confirmada), usan el mismo paso.
+PASO_FACTOR: dict = {}
 
 # Tope de pulsaciones acumuladas por tick y por motor (ráfagas del terminal).
 MAX_EVENTOS_POR_TICK = 3
@@ -130,7 +138,6 @@ RAFAGA_MAX_BYTES = 32
 
 # Correa: máximo |objetivo - posición real| permitido. Si una articulación
 # no sigue (atascada, obstáculo), el objetivo no se le adelanta más que esto.
-# wrist_roll: correa mínima mientras su escala real siga sin confirmar
-# (12 unidades podrían ser decenas de vueltas de arrastre pendiente).
+# Vacío: todas las articulaciones, incluida wrist_roll, usan CORREA_MAX.
 CORREA_MAX = 12.0
-CORREA_POR_MOTOR = {"wrist_roll": 1.0}
+CORREA_POR_MOTOR: dict = {}

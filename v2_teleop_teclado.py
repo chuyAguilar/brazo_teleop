@@ -6,9 +6,10 @@ con clamp a los límites reales observados en V1 (margen del 5%), correa que
 impide que el objetivo se adelante a la posición real, max_relative_target
 de LeRobot como capa extra, PARO de emergencia (ESPACIO) y cierre limpio.
 
-wrist_roll es rotación continua (excluida de la calibración): va sin clamp
-duro, con paso reducido, acotada por la correa. Su escala real se confirma
-en la primera prueba (el arranque imprime su norm mode).
+wrist_roll es rotación continua (sin topes mecánicos), pero en la misma
+escala -100..100 que el resto (norm mode RANGE_M100_100, confirmado en
+hardware): se trata igual que las demás, con un clamp manual de (-95, 95)
+que le deja casi una vuelta completa.
 
 Uso (laptop Linux, entorno conda `lerobot`, terminal interactiva):
     python v2_teleop_teclado.py
@@ -66,7 +67,7 @@ def parsear_argumentos() -> argparse.Namespace:
 
 
 def imprimir_configuracion(brazo, args: argparse.Namespace) -> None:
-    print("Límites efectivos (rango observado en V1, margen del 5% hacia el centro):")
+    print("Límites efectivos (rango observado en V1 con margen; wrist_roll a mano):")
     for motor in MOTORES:
         lim = LIMITES.get(motor)
         if lim:
@@ -78,7 +79,6 @@ def imprimir_configuracion(brazo, args: argparse.Namespace) -> None:
     print(f"Paso inicial: {args.paso} | correa: ±{CORREA_MAX} | "
           f"max_relative_target: {MAX_RELATIVE_TARGET} | {args.hz:.0f} Hz")
     print(f"Diagnóstico wrist_roll norm mode: {brazo.describir_norm_mode('wrist_roll')}")
-    print("(pega esa línea en el chat junto con lo que gire wrist_roll en la prueba)")
     print()
     print(AYUDA_TECLAS)
     print()
