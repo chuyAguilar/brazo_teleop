@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Brazo SO-ARM101 — Teleoperación</title>
+<style>
+  /* Autocontenido a propósito: sin fuentes ni librerías externas (el panel
+     debe funcionar en el tailnet sin salida a internet). */
+  :root{
+    --fondo:#12161c; --panel:#1b222c; --panel2:#161c24; --borde:#2c3745;
+    --texto:#e6edf3; --tenue:#8b98a8; --acento:#4ea1ff;
+    --ok:#2ecc71; --mal:#e74c3c; --gris:#7f8c8d; --ambar:#f1c40f;
+  }
+  *{ box-sizing:border-box; margin:0; padding:0 }
+  html,body{ height:100% }
+  body{
+    background:var(--fondo); color:var(--texto);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    max-width:680px; margin:0 auto; padding:12px 12px 130px;
+    touch-action:manipulation;
+  }
+  header{ display:flex; align-items:center; justify-content:space-between;
+          gap:8px; margin-bottom:10px }
+  h1{ font-size:1.15rem; font-weight:600 }
+  .conexion{ display:flex; align-items:center; gap:7px; font-size:.9rem;
+             color:var(--tenue); white-space:nowrap }
+  #punto{ width:12px; height:12px; border-radius:50%; background:var(--gris);
+          flex:none }
+  #punto.verde{ background:var(--ok) } #punto.rojo{ background:var(--mal) }
+
+  .aviso{
+    background:#3a2b12; border:1px solid #7a5a1e; border-radius:8px;
+    padding:9px 12px; font-size:.85rem; line-height:1.35; margin-bottom:10px;
+  }
+  .tarjeta{
+    background:var(--panel); border:1px solid var(--borde); border-radius:10px;
+    padding:12px; margin-bottom:10px;
+  }
+  .fila-conexion{ display:flex; gap:8px; flex-wrap:wrap }
+  input[type=password]{
+    flex:1; min-width:160px; background:var(--panel2); color:var(--texto);
+    border:1px solid var(--borde); border-radius:8px; padding:10px 12px;
+    font-size:1rem;
+  }
+  button{
+    font:inherit; color:var(--texto); background:#243040;
+    border:1px solid var(--borde); border-radius:8px; padding:10px 16px;
+    cursor:pointer; -webkit-user-select:none; user-select:none;
+  }
+  button:disabled{ opacity:.38; cursor:not-allowed }
+  #btn-conectar{ background:#1f4468; border-color:#2b5f92 }
+
+  .banner{ border-radius:8px; padding:9px 12px; font-size:.9rem;
+           margin-bottom:10px }
+  #banner-espectador{ background:#123a4a; border:1px solid #1e6480 }
+  #banner-paro{ background:#4a1512; border:1px solid #8a2a24; font-weight:600 }
+  #banner-datos{ background:#3a3512; border:1px solid #7a6f1e }
+  [hidden]{ display:none !important }
+
+  .articulacion{
+    display:grid; grid-template-columns:56px 1fr 56px; gap:8px;
+    align-items:center; padding:7px 0; border-bottom:1px solid var(--panel2);
+  }
+  .articulacion:last-child{ border-bottom:none }
+  .btn-mover{
+    height:52px; font-size:1.5rem; font-weight:700; touch-action:none;
+    background:#22303f;
+  }
+  .btn-mover:active:not(:disabled){ background:#31517a; border-color:var(--acento) }
+  .centro{ min-width:0 }
+  .nombre-fila{ display:flex; justify-content:space-between; align-items:baseline;
+                font-size:.85rem; margin-bottom:4px }
+  .nombre{ color:var(--texto) }
+  .tecnico{ color:var(--tenue); font-size:.72rem }
+  .valor{ font-variant-numeric:tabular-nums; color:var(--acento) }
+  .barra{ position:relative; height:10px; background:var(--panel2);
+          border:1px solid var(--borde); border-radius:6px; overflow:hidden }
+  .barra .marca{
+    position:absolute; top:0; bottom:0; width:4px; margin-left:-2px;
+    background:var(--acento); border-radius:2px; left:50%;
+  }
+
+  .fila-paso{ display:flex; align-items:center; gap:12px }
+  .fila-paso label{ font-size:.9rem; color:var(--tenue); white-space:nowrap }
+  input[type=range]{ flex:1; accent-color:var(--acento) }
+  #paso-valor{ min-width:44px; text-align:right;
+               font-variant-numeric:tabular-nums; color:var(--acento) }
+
+  #mensaje{ min-height:1.3em; font-size:.85rem; color:var(--ambar);
+            margin:4px 2px 8px; overflow-wrap:anywhere }
+
+  .barra-paro{
+    position:fixed; left:0; right:0; bottom:0; display:flex; gap:10px;
+    padding:12px max(12px, env(safe-area-inset-left))
+            max(12px, env(safe-area-inset-bottom));
+    background:linear-gradient(to top, var(--fondo) 75%, transparent);
+    max-width:680px; margin:0 auto;
+  }
+  #btn-paro{
+    flex:2; height:64px; font-size:1.25rem; font-weight:800;
+    background:#a4211a; border-color:#d0342c; letter-spacing:.5px;
+  }
+  #btn-paro:active:not(:disabled){ background:#d0342c }
+  #btn-rearmar{ flex:1; height:64px; background:#1f4d2e; border-color:#2f7a48 }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Brazo SO-ARM101</h1>
+  <div class="conexion"><span id="punto"></span><span id="conexion-texto">sin conectar</span></div>
+</header>
+
+<div class="aviso">
+  ⚠ Este panel mueve un <strong>brazo robótico REAL</strong>. Despeja el área a
+  su alrededor antes de operar. El botón <strong>PARO corta el torque: el brazo
+  queda suelto y CAE</strong> — úsalo con el brazo en posición baja si es posible.
+</div>
+
+<section class="tarjeta">
+  <div class="fila-conexion">
+    <input id="token" type="password" placeholder="Token de acceso"
+           autocomplete="off" spellcheck="false">
+    <button id="btn-conectar">Conectar</button>
+  </div>
+</section>
+
+<div id="banner-espectador" class="banner" hidden>
+  👁 Modo <strong>ESPECTADOR</strong> (solo lectura): otro operador tiene el
+  control. El botón de PARO sí funciona. <span id="nota-controlador"></span>
+</div>
+<div id="banner-paro" class="banner" hidden>
+  ⛔ PARO ACTIVO: torque cortado, el brazo está suelto. Pulsa «Rearmar» para
+  recuperar el control (el objetivo se toma de la posición actual, sin saltos).
+</div>
+<div id="banner-datos" class="banner" hidden>
+  ⚠ Sin datos del servidor desde hace más de 1,5 s…
+</div>
+
+<section id="articulaciones" class="tarjeta" hidden></section>
+
+<section id="tarjeta-paso" class="tarjeta" hidden>
+  <div class="fila-paso">
+    <label for="paso">Paso por pulso</label>
+    <input id="paso" type="range" min="0.25" max="2" step="0.25" value="1">
+    <span id="paso-valor">1.00</span>
+  </div>
+</section>
+
+<div id="mensaje" role="status"></div>
+
+<footer class="barra-paro">
+  <button id="btn-paro" disabled>⛔ PARO</button>
+  <button id="btn-rearmar" disabled>Rearmar</button>
+</footer>
+
+<script>
+"use strict";
+/* Panel de teleoperación — fase (b).
+   Habla el protocolo JSON de servidor_ws.py:
+     -> {type:auth|ping|control|soltar_todo|paro|rearmar|paso}
+     <- {type:bienvenida|estado|error}
+   Reglas de seguridad del lado cliente:
+   - heartbeat cada ~100 ms SOLO mientras el socket está abierto;
+   - al caer el socket (o perder el foco/visibilidad) se sueltan TODOS los
+     controles localmente — el watchdog del servidor congela el brazo igual;
+   - los botones de movimiento solo mandan mientras se MANTIENEN pulsados. */
+
+const NOMBRES = {
+  shoulder_pan:  "Base (giro)",
+  shoulder_lift: "Hombro",
+  elbow_flex:    "Codo",
+  wrist_flex:    "Muñeca (flex)",
+  wrist_roll:    "Muñeca (giro)",
+  gripper:       "Garra",
+};
+
+const $ = (id) => document.getElementById(id);
+const ui = {
+  punto: $("punto"), conexionTexto: $("conexion-texto"),
+  token: $("token"), btnConectar: $("btn-conectar"),
+  bannerEspectador: $("banner-espectador"), notaControlador: $("nota-controlador"),
+  bannerParo: $("banner-paro"), bannerDatos: $("banner-datos"),
+  articulaciones: $("articulaciones"), tarjetaPaso: $("tarjeta-paso"),
+  paso: $("paso"), pasoValor: $("paso-valor"),
+  mensaje: $("mensaje"), btnParo: $("btn-paro"), btnRearmar: $("btn-rearmar"),
+};
+
+let ws = null;
+let rol = null;                 // "controlador" | "espectador" | null
+let limites = {};               // motor -> [min,max] | null
+let filas = {};                 // motor -> {valor, marca}
+let pulsados = new Set();       // "motor:dir" actualmente mantenidos
+let timerLatido = null;
+let timerFrescura = null;
+let ultimoEstado = 0;
+let paroActivo = false;
+let ajustandoPaso = false;
+let desconexionPedida = false;
+let ultimoErrorServidor = null;   // {texto, ts}: para no pisarlo al cerrarse
+
+function enviar(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try { ws.send(JSON.stringify(obj)); } catch (e) { /* el cierre lo maneja onclose */ }
+  }
+}
+
+function avisar(texto) { ui.mensaje.textContent = texto; }
+
+function ponerConexion(clase, texto) {
+  ui.punto.className = clase;
+  ui.conexionTexto.textContent = texto;
+}
+
+/* ---------------- conexión ---------------- */
+
+function conectar() {
+  const token = ui.token.value.trim();
+  if (!token) { avisar("Escribe el token de acceso."); return; }
+  if (location.protocol === "file:") {
+    avisar("Abre esta página desde el servidor (http://IP:8765/), no como archivo.");
+    return;
+  }
+  desconexionPedida = false;
+  const esquema = location.protocol === "https:" ? "wss://" : "ws://";
+  ws = new WebSocket(esquema + location.host + "/ws");
+  ponerConexion("", "conectando…");
+  ui.btnConectar.disabled = true;
+  avisar("");
+
+  ws.onopen = () => {
+    enviar({ type: "auth", token: token });
+    // El heartbeat arranca ya: mantiene vivo el watchdog del servidor.
+    timerLatido = setInterval(() => enviar({ type: "ping" }), 100);
+    ui.btnConectar.textContent = "Desconectar";
+    ui.btnConectar.disabled = false;
+  };
+
+  ws.onmessage = (ev) => {
+    let datos;
+    try { datos = JSON.parse(ev.data); } catch (e) { return; }
+    if (datos.type === "bienvenida") alRecibirBienvenida(datos);
+    else if (datos.type === "estado") alRecibirEstado(datos);
+    else if (datos.type === "error") {
+      ultimoErrorServidor = { texto: String(datos.msg || ""), ts: Date.now() };
+      avisar("Servidor: " + ultimoErrorServidor.texto);
+    }
+  };
+
+  ws.onclose = () => alCerrarse();
+  ws.onerror = () => { /* onclose llega siempre detrás */ };
+}
+
+function desconectar() {
+  desconexionPedida = true;
+  soltarTodoLocal(false);   // el socket se va a cerrar: no hace falta avisar
+  if (ws) { try { ws.close(); } catch (e) {} }
+}
+
+function alCerrarse() {
+  clearInterval(timerLatido); timerLatido = null;
+  clearInterval(timerFrescura); timerFrescura = null;
+  pulsados.clear();
+  ws = null; rol = null; paroActivo = false;
+  ponerConexion(desconexionPedida ? "" : "rojo",
+                desconexionPedida ? "sin conectar" : "DESCONECTADO");
+  if (!desconexionPedida) {
+    // Si el servidor explicó el cierre (p. ej. "token inválido") hace un
+    // instante, ese mensaje manda; el genérico no debe pisarlo.
+    if (ultimoErrorServidor && Date.now() - ultimoErrorServidor.ts < 2000) {
+      avisar("Servidor: " + ultimoErrorServidor.texto +
+             " — conexión cerrada.");
+    } else {
+      avisar("Conexión perdida. El watchdog del servidor congela el brazo. " +
+             "Pulsa «Conectar» para reintentar.");
+    }
+  }
+  ui.btnConectar.textContent = "Conectar";
+  ui.btnConectar.disabled = false;
+  ui.btnParo.disabled = true;
+  ui.btnRearmar.disabled = true;
+  ui.bannerEspectador.hidden = true;
+  ui.bannerParo.hidden = true;
+  ui.bannerDatos.hidden = true;
+  ponerControlesActivos(false);
+}
+
+ui.btnConectar.addEventListener("click", () => {
+  if (ws) desconectar(); else conectar();
+});
+ui.token.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !ws) conectar();
+});
+
+/* ---------------- bienvenida: construir la interfaz ---------------- */
+
+function alRecibirBienvenida(b) {
+  rol = b.rol;
+  limites = b.limites || {};
+  construirArticulaciones(b.motores || []);
+  ui.articulaciones.hidden = false;
+  ui.tarjetaPaso.hidden = false;
+  ui.paso.min = b.paso_min; ui.paso.max = b.paso_max;
+  ui.btnParo.disabled = false;      // el PARO vale para cualquier rol
+
+  if (rol === "controlador") {
+    ponerConexion("verde", "conectado — CONTROLAS el brazo");
+    ui.bannerEspectador.hidden = true;
+    ponerControlesActivos(true);
+  } else {
+    ponerConexion("verde", "conectado — espectador");
+    ui.bannerEspectador.hidden = false;
+    ponerControlesActivos(false);
+  }
+  ultimoEstado = Date.now();
+  timerFrescura = setInterval(() => {
+    ui.bannerDatos.hidden = !(ws && Date.now() - ultimoEstado > 1500);
+  }, 500);
+}
+
+function construirArticulaciones(motores) {
+  ui.articulaciones.textContent = "";
+  filas = {};
+  for (const motor of motores) {
+    const fila = document.createElement("div");
+    fila.className = "articulacion";
+
+    const btnMenos = crearBotonMover(motor, -1, "−");
+    const btnMas = crearBotonMover(motor, +1, "+");
+
+    const centro = document.createElement("div");
+    centro.className = "centro";
+    const nombreFila = document.createElement("div");
+    nombreFila.className = "nombre-fila";
+    const nombre = document.createElement("span");
+    nombre.className = "nombre";
+    nombre.textContent = NOMBRES[motor] || motor;
+    const tecnico = document.createElement("span");
+    tecnico.className = "tecnico";
+    tecnico.textContent = motor;
+    const valor = document.createElement("span");
+    valor.className = "valor";
+    valor.textContent = "—";
+    nombreFila.append(nombre, tecnico, valor);
+
+    const barra = document.createElement("div");
+    barra.className = "barra";
+    const marca = document.createElement("div");
+    marca.className = "marca";
+    barra.append(marca);
+
+    centro.append(nombreFila, barra);
+    fila.append(btnMenos, centro, btnMas);
+    ui.articulaciones.append(fila);
+    filas[motor] = { valor, marca };
+  }
+}
+
+function crearBotonMover(motor, dir, texto) {
+  const btn = document.createElement("button");
+  btn.className = "btn-mover";
+  btn.textContent = texto;
+  btn.dataset.motor = motor;
+  btn.dataset.dir = String(dir);
+  // Pointer Events cubren mouse y toque con una sola API.
+  btn.addEventListener("pointerdown", (e) => { e.preventDefault(); presionar(motor, dir); });
+  for (const ev of ["pointerup", "pointercancel", "pointerleave"]) {
+    btn.addEventListener(ev, () => soltar(motor, dir));
+  }
+  btn.addEventListener("contextmenu", (e) => e.preventDefault()); // long-press móvil
+  return btn;
+}
+
+function ponerControlesActivos(activos) {
+  for (const btn of document.querySelectorAll(".btn-mover")) {
+    btn.disabled = !activos;
+  }
+  ui.paso.disabled = !activos;
+  // Rearmar: solo controlador y solo en paro (se refresca con cada estado)
+  ui.btnRearmar.disabled = !(activos && paroActivo);
+}
+
+/* ---------------- mantener pulsado ---------------- */
+
+function presionar(motor, dir) {
+  if (rol !== "controlador" || paroActivo) return;
+  const clave = motor + ":" + dir;
+  if (pulsados.has(clave)) return;
+  pulsados.add(clave);
+  enviar({ type: "control", motor: motor, dir: dir, active: true });
+}
+
+function soltar(motor, dir) {
+  const clave = motor + ":" + dir;
+  if (!pulsados.has(clave)) return;
+  pulsados.delete(clave);
+  enviar({ type: "control", motor: motor, dir: dir, active: false });
+}
+
+function soltarTodoLocal(avisarServidor) {
+  pulsados.clear();
+  if (avisarServidor) enviar({ type: "soltar_todo" });
+}
+
+// Si la pestaña pierde el foco o se oculta, soltar todo: nada de controles
+// "pegados" porque el pointerup se perdió al cambiar de ventana.
+window.addEventListener("blur", () => soltarTodoLocal(true));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) soltarTodoLocal(true);
+});
+window.addEventListener("pagehide", () => soltarTodoLocal(true));
+
+/* ---------------- paro / rearme / paso ---------------- */
+
+ui.btnParo.addEventListener("click", () => {
+  soltarTodoLocal(false);
+  enviar({ type: "paro" });
+});
+ui.btnRearmar.addEventListener("click", () => enviar({ type: "rearmar" }));
+
+ui.paso.addEventListener("input", () => {
+  ajustandoPaso = true;
+  ui.pasoValor.textContent = Number(ui.paso.value).toFixed(2);
+});
+ui.paso.addEventListener("change", () => {
+  ajustandoPaso = false;
+  enviar({ type: "paso", valor: Number(ui.paso.value) });
+});
+
+/* ---------------- estado en vivo ---------------- */
+
+function alRecibirEstado(e) {
+  ultimoEstado = Date.now();
+
+  const posiciones = e.posiciones || {};
+  for (const motor in filas) {
+    const v = posiciones[motor];
+    if (typeof v !== "number") continue;
+    filas[motor].valor.textContent = v.toFixed(1);
+    const lim = limites[motor];
+    if (Array.isArray(lim)) {
+      const pct = ((v - lim[0]) / (lim[1] - lim[0])) * 100;
+      filas[motor].marca.style.left = Math.max(0, Math.min(100, pct)) + "%";
+    }
+  }
+
+  const paroAntes = paroActivo;
+  paroActivo = Boolean(e.paro);
+  ui.bannerParo.hidden = !paroActivo;
+  if (paroActivo !== paroAntes) {
+    if (paroActivo) soltarTodoLocal(false);
+    ponerControlesActivos(rol === "controlador" && !paroActivo);
+    ui.btnRearmar.disabled = !(rol === "controlador" && paroActivo);
+  }
+
+  if (!ajustandoPaso && typeof e.paso === "number") {
+    ui.paso.value = e.paso;
+    ui.pasoValor.textContent = e.paso.toFixed(2);
+  }
+
+  if (rol === "espectador") {
+    ui.notaControlador.textContent = e.hay_controlador
+      ? "" : "Ahora mismo no hay controlador: reconecta para tomar el control.";
+  }
+}
+</script>
+</body>
+</html>

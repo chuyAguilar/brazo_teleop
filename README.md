@@ -148,6 +148,17 @@ python cliente_prueba.py --url ws://100.72.226.69:8765/ws --token 'el-token'
 
 Comandos: `m <motor|1-6> <+|->` (mantener), `s` (soltar todo), `mover <motor> <+|-> <seg>` (el `paro` sigue disponible durante el movimiento), `paro`, `rearmar`, `paso <v>`, `salir` — y los dos de la **prueba del watchdog**: `congelar` (pausa el heartbeat con el socket abierto → el brazo debe congelarse en <1 s) y `matar` (mata el proceso de golpe → el servidor suelta los controles al detectar el cierre). `Ctrl+C` en el cliente también detiene el brazo (el cierre del WS congela). **Tras un congelado del watchdog los controles quedan SUELTOS por seguridad**: `latir` reanuda el heartbeat, y hay que re-emitir `m ...` para volver a mover — no es un bug.
 
+### Página web — fase (b)
+
+Con el servidor corriendo, abre **`http://<IP-del-servidor>:8765/`** en cualquier navegador (desde Windows por el tailnet: `http://100.72.226.69:8765/`, con el servidor arrancado con `--host 100.72.226.69`). Es una sola página autocontenida ([web/index.html](web/index.html)), sin dependencias externas; funciona con mouse y con toque (móvil).
+
+- **Token + Conectar**, con indicador de color: gris = sin conectar, verde = conectado (dice si CONTROLAS o eres espectador), rojo = desconectado.
+- **Mantener pulsado** `+`/`−` mueve la articulación; al soltar (o al salir el puntero del botón, perder el foco la pestaña, u ocultarse) se detiene. Barra + número muestran la posición en vivo.
+- **⛔ PARO** grande siempre visible (corta torque: el brazo cae) y **Rearmar** (solo controlador, solo en paro). El paro funciona también como espectador.
+- **Paso** ajustable con el rango que anuncia el servidor.
+- Si la conexión se cae: la página suelta todo, marca DESCONECTADO y el watchdog del servidor congela el brazo. Reconexión manual con «Conectar».
+- Como **espectador** (ya hay controlador): controles deshabilitados con aviso; ves las posiciones en vivo y puedes dar PARO.
+
 **Secuencia de validación de la fase (a)** (primera sesión con `--paso 0.25` en el servidor):
 
 1. `mover 4 + 1` mueve wrist_flex y se detiene solo.
@@ -177,5 +188,4 @@ Reporta latencia percibida, los mensajes del servidor y cualquier movimiento bru
 
 ## Próximo
 
-- **Fase (b):** `web/index.html` — página única con botones por articulación, PARO grande, token y posiciones en vivo (tras validar la fase (a) en hardware).
-- **Paso 4-5 del roadmap:** cámara al navegador y túnel público con su propia revisión de seguridad.
+- **Paso 4-5 del roadmap:** cámara al navegador y túnel público (Cloudflare/ngrok) con su propia revisión de seguridad (TLS, tokens de un solo uso, rate limiting).
