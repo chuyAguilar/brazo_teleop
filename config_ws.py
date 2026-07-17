@@ -24,9 +24,20 @@ WATCHDOG_MS_MAX = 2000
 # watchdog: tolera pérdidas de paquetes sin disparar el congelado).
 HEARTBEAT_MS = 100
 
+# Heartbeat de PROTOCOLO WebSocket (PING/PONG de aiohttp, automático en
+# navegadores y clientes aiohttp). Detecta peers cuya red murió EN SILENCIO
+# (sin FIN/RST: wifi caído, laptop suspendido) y libera su conexión en
+# segundos — sin él, un controlador fantasma bloquearía el relevo ~15 min.
+# NO interfiere con el watchdog de mando (que se alimenta del ping JSON).
+WS_HEARTBEAT_S = 5.0
+
 # --- Publicación de estado al cliente ---
 
 ESTADO_CADA_MS = 100  # ~10 mensajes "estado" por segundo
+
+# Un envío a un socket medio muerto no puede bloquear el broadcast: si no
+# completa en este lapso, se cierra esa conexión.
+ENVIO_TIMEOUT_S = 1.0
 
 # --- Token de acceso ---
 

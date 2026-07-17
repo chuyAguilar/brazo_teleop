@@ -1,9 +1,10 @@
 # brazo_teleop — Control del brazo SO-ARM101 (follower) con LeRobot
 
-Control local del brazo follower, en dos versiones incrementales:
+Control del brazo follower, construido por capas validadas:
 
 - **V1: monitor de solo lectura — VALIDADA en hardware (2026-07-15).** Sus rangos reales ya están integrados en `config.py`.
-- **V2 (esta entrega): control por teclado — pendiente de primera prueba en hardware.** Límites reales, paro de emergencia y bucle de control desacoplado de la fuente de órdenes (preparado para crecer a WebSocket/navegador). Sigue el orden de prueba de su sección.
+- **V2: control por teclado — VALIDADA en hardware (2026-07-15)**, incluida la escala de `wrist_roll`. Su bucle (`nucleo.py`) es el núcleo que reutilizan las capas siguientes.
+- **Servidor WebSocket — fase (a), esta entrega: pendiente de primera prueba en hardware.** Teleoperación por red con watchdog; sigue la secuencia de validación de su sección.
 
 ## ⚠️ SEGURIDAD — leer antes de conectar nada
 
@@ -20,14 +21,15 @@ Control local del brazo follower, en dos versiones incrementales:
 
 ## Copiar a la laptop (desde la PC Windows)
 
-Desde PowerShell, en la carpeta que contiene `brazo_teleop`:
+Desde PowerShell (NO desde la sesión SSH), en la carpeta que contiene `brazo_teleop`. **Borra primero la copia del Linux**: la carpeta `.git` que viaja con el proyecto tiene archivos de solo lectura y hace fallar la segunda copia con `Permission denied` (además, así los archivos renombrados/eliminados no dejan copias viejas):
 
 ```powershell
 cd "C:\Users\aguil\Claude\Projects\Brazos robot"
+ssh chuy@100.72.226.69 "rm -rf ~/brazo_teleop"
 scp -r brazo_teleop chuy@100.72.226.69:~/
 ```
 
-Para actualizar tras cada iteración basta repetir el mismo comando (sobrescribe los archivos; también copia la carpeta `.git`, inofensiva). **Ojo:** `scp` no borra en el Linux archivos que se hayan eliminado o renombrado en Windows — si una iteración elimina/renombra archivos se avisará, y bastará borrar `~/brazo_teleop` en el Linux y volver a copiar.
+(Los dos comandos, en ese orden, en cada iteración.)
 
 ## V1 — Monitor de solo lectura
 
@@ -120,9 +122,20 @@ python servidor_ws.py                          # escucha solo en 127.0.0.1
 python servidor_ws.py --host 100.72.226.69     # expone al tailnet (para probar desde Windows)
 ```
 
-**Seguridad remota:** en remoto NADIE sostiene el brazo. Déjalo en **posición segura** (bajo/plegado) antes de operar y antes de apagar el servidor — al apagar (Ctrl+C) el torque se corta tras un aviso de 3 s y el brazo cae. El **watchdog** congela el brazo (deltas cero, torque activo sosteniendo) si el controlador deja de mandar mensajes por más de 500 ms o su conexión se cierra; **nunca** corta torque — eso es solo del PARO explícito.
+**Seguridad remota:** en remoto NADIE sostiene el brazo. Déjalo en **posición segura** (bajo/plegado) antes de operar y antes de apagar el servidor — al apagar (Ctrl+C) el torque se corta tras un aviso de 3 s y el brazo cae. El **watchdog** congela el brazo (deltas cero, torque activo sosteniendo; el objetivo pendiente se repliega a la posición real) si el controlador deja de mandar mensajes por más de 500 ms o su conexión se cierra; **nunca** corta torque — eso es solo del PARO explícito. Además, el servidor manda PING de protocolo cada 5 s: si la red de un cliente muere en silencio (wifi caído, laptop suspendido), su conexión se libera en segundos.
 
-**Roles:** el primer cliente autenticado es el **controlador**; los demás entran como **espectadores** (solo lectura). Excepción deliberada de seguridad: el **PARO se acepta de cualquier cliente autenticado** (quien esté viendo el brazo debe poder detenerlo); el rearme, solo del controlador.
+**Roles:** el primer cliente autenticado es el **controlador**; los demás entran como **espectadores** (solo lectura). Si el controlador se desconecta, los espectadores **siguen siendo espectadores**: el control lo toma la **siguiente conexión nueva** (reconecta para tomarlo). Excepción deliberada de seguridad: el **PARO se acepta de cualquier cliente autenticado** (quien esté viendo el brazo debe poder detenerlo); el rearme, solo del controlador.
+
+Opciones del servidor:
+
+| Opción | Efecto |
+|---|---|
+| `--host IP` | Interfaz donde escuchar (por defecto `127.0.0.1`; `100.72.226.69` para el tailnet). Bindear a todas las interfaces está bloqueado |
+| `--puerto N` | Puerto (por defecto 8765) |
+| `--paso N` | Paso inicial 0.25–2.0 (recomendado `--paso 0.25` en la primera sesión por red) |
+| `--hz N` | Frecuencia del bucle de control (5–30, por defecto 15) |
+| `--watchdog-ms N` | Timeout del hombre-muerto (200–2000, por defecto 500) |
+| `--sin-preflight` | Omite el chequeo de servos (solo si el chequeo en sí falla) |
 
 ### Cliente de prueba (fase a)
 
@@ -133,9 +146,16 @@ python cliente_prueba.py --token 'el-token'                                # loc
 python cliente_prueba.py --url ws://100.72.226.69:8765/ws --token 'el-token'
 ```
 
-Comandos: `m <motor|1-6> <+|->` (mantener), `s` (soltar todo), `mover <motor> <+|-> <seg>`, `paro`, `rearmar`, `paso <v>`, `salir` — y los dos de la **prueba del watchdog**: `congelar` (pausa el heartbeat con el socket abierto → el brazo debe congelarse en <1 s; `latir` reanuda) y `matar` (mata el proceso de golpe → el servidor suelta los controles al detectar el cierre).
+Comandos: `m <motor|1-6> <+|->` (mantener), `s` (soltar todo), `mover <motor> <+|-> <seg>` (el `paro` sigue disponible durante el movimiento), `paro`, `rearmar`, `paso <v>`, `salir` — y los dos de la **prueba del watchdog**: `congelar` (pausa el heartbeat con el socket abierto → el brazo debe congelarse en <1 s) y `matar` (mata el proceso de golpe → el servidor suelta los controles al detectar el cierre). `Ctrl+C` en el cliente también detiene el brazo (el cierre del WS congela). **Tras un congelado del watchdog los controles quedan SUELTOS por seguridad**: `latir` reanuda el heartbeat, y hay que re-emitir `m ...` para volver a mover — no es un bug.
 
-**Secuencia de validación de la fase (a):** (1) `mover 4 + 1` mueve wrist_flex y se detiene; (2) `paro` corta torque y `rearmar` recupera sin salto; (3) con `m 3 +` activo, `congelar` → el brazo se detiene en <1 s con torque puesto; (4) de nuevo moviéndose, `matar` → ídem. Reporta latencia percibida y cualquier movimiento brusco.
+**Secuencia de validación de la fase (a)** (primera sesión con `--paso 0.25` en el servidor):
+
+1. `mover 4 + 1` mueve wrist_flex y se detiene solo.
+2. `paro` corta torque — **con el brazo en posición baja/plegada: al parar, cae** — y `rearmar` recupera sin salto.
+3. Con `m 3 +` activo, `congelar` → el brazo se detiene en <1 s **con torque puesto** (el servidor imprime `⚠ WATCHDOG: ...`). `latir` + `m 3 +` para volver a mover.
+4. De nuevo moviéndose, `matar` → el servidor imprime `controlador desconectado: controles sueltos` y el brazo se detiene. Reconecta el cliente (vuelve a ser controlador).
+
+Reporta latencia percibida, los mensajes del servidor y cualquier movimiento brusco.
 
 ## Estructura
 
@@ -155,6 +175,7 @@ Comandos: `m <motor|1-6> <+|->` (mantener), `s` (soltar todo), `mover <motor> <+
 | `cliente_prueba.py` | Cliente de consola de la fase (a), con las pruebas del watchdog |
 | `rangos_observados.json` | Generado por V1 al salir: mín/máx real por articulación |
 
-## Camino al control remoto (siguiente iteración)
+## Próximo
 
-El bucle de `nucleo.py` no sabe de teclados: cualquier objeto con `sondear(estado) -> Comando` sirve de fuente. El servidor WebSocket implementará `FuenteWebSocket` con esa misma interfaz (con token de acceso y los mismos límites/correa/paro), sin tocar el núcleo.
+- **Fase (b):** `web/index.html` — página única con botones por articulación, PARO grande, token y posiciones en vivo (tras validar la fase (a) en hardware).
+- **Paso 4-5 del roadmap:** cámara al navegador y túnel público con su propia revisión de seguridad.

@@ -28,6 +28,7 @@ Uso (laptop Linux, entorno conda `lerobot`; requiere `pip install aiohttp`):
 import argparse
 import asyncio
 import hmac
+import ipaddress
 import json
 import os
 import signal
@@ -57,6 +58,7 @@ from config import (
 from config_ws import (
     AUTH_TIMEOUT_S,
     ENV_TOKEN,
+    ENVIO_TIMEOUT_S,
     ESTADO_CADA_MS,
     HEARTBEAT_MS,
     HOST_POR_DEFECTO,
@@ -68,6 +70,7 @@ from config_ws import (
     WATCHDOG_MS,
     WATCHDOG_MS_MAX,
     WATCHDOG_MS_MIN,
+    WS_HEARTBEAT_S,
 )
 from fuente_ws import FuenteWebSocket
 from nucleo import bucle_control, limpiar_conexion_fallida
@@ -114,21 +117,25 @@ async def manejar_indice(request):
 
 
 async def _autenticar(ws, request, estado) -> bool:
-    """Token por query (?token=..., respaldo para herramientas) o por primer
-    mensaje {"type":"auth","token":...}. Sin token válido -> cierre."""
+    """Token por primer mensaje {"type":"auth","token":...} (preferido) o por
+    query ?token=... (respaldo para herramientas). Sin token válido -> cierre.
+    Los rechazos se registran en consola (sin imprimir jamás el token)."""
     token_qs = request.query.get("token")
     if token_qs is not None:
         if token_valido(estado, token_qs):
             return True
+        print(f"[ws] conexión rechazada (token de query inválido) desde {request.remote}")
         await ws.send_json({"type": "error", "msg": "token inválido"})
         await ws.close()
         return False
     try:
         msg = await ws.receive(timeout=AUTH_TIMEOUT_S)
     except asyncio.TimeoutError:
+        print(f"[ws] conexión rechazada (sin auth a tiempo) desde {request.remote}")
         await ws.close()
         return False
     if msg.type != WSMsgType.TEXT:
+        print(f"[ws] conexión rechazada (primer mensaje no textual) desde {request.remote}")
         await ws.close()
         return False
     try:
@@ -137,6 +144,7 @@ async def _autenticar(ws, request, estado) -> bool:
         datos = {}
     if datos.get("type") == "auth" and token_valido(estado, datos.get("token")):
         return True
+    print(f"[ws] conexión rechazada (auth inválido) desde {request.remote}")
     await ws.send_json({"type": "error", "msg": "token inválido"})
     await ws.close()
     return False
@@ -145,43 +153,51 @@ async def _autenticar(ws, request, estado) -> bool:
 async def manejar_ws(request):
     estado: EstadoServidor = request.app["estado"]
     fuente = estado.fuente
-    ws = web.WebSocketResponse(max_msg_size=MENSAJE_MAX_BYTES)
+    # heartbeat de protocolo: detecta peers cuya red murió sin FIN/RST y
+    # libera su conexión (el finally de abajo suelta el rol) en segundos.
+    ws = web.WebSocketResponse(max_msg_size=MENSAJE_MAX_BYTES,
+                               heartbeat=WS_HEARTBEAT_S)
     await ws.prepare(request)
 
     if not await _autenticar(ws, request, estado):
         return ws
 
-    # Asignación de rol: el primer autenticado controla; los demás miran.
-    if estado.controlador is None or estado.controlador.closed:
-        rol = "controlador"
-        estado.controlador = ws
-        fuente.controlador_conectado()
-        print(f"[ws] controlador conectado desde {request.remote}")
-    else:
-        if len(estado.espectadores) >= MAX_ESPECTADORES:
-            await ws.send_json({"type": "error", "msg": "demasiados espectadores"})
-            await ws.close()
-            return ws
-        rol = "espectador"
-        estado.espectadores.add(ws)
-        print(f"[ws] espectador conectado desde {request.remote}")
-
-    await ws.send_json({
-        "type": "bienvenida",
-        "rol": rol,
-        "motores": MOTORES,
-        "limites": {m: LIMITES.get(m) for m in MOTORES},
-        "paso_min": PASO_MIN,
-        "paso_max": PASO_MAX,
-        "watchdog_ms": request.app["watchdog_ms"],
-        "heartbeat_ms": HEARTBEAT_MS,
-    })
-
+    # Rol + bienvenida + bucle van dentro del MISMO try cuyo finally limpia:
+    # si el cliente muere entre autenticarse y recibir la bienvenida, no
+    # puede quedar registrado como controlador/espectador fantasma.
+    rol = None
     try:
+        if estado.controlador is None or estado.controlador.closed:
+            rol = "controlador"
+            estado.controlador = ws
+            fuente.controlador_conectado()
+            print(f"[ws] controlador conectado desde {request.remote}")
+        else:
+            # depurar espectadores ya cerrados antes de contar el cupo
+            estado.espectadores = {e for e in estado.espectadores if not e.closed}
+            if len(estado.espectadores) >= MAX_ESPECTADORES:
+                await ws.send_json({"type": "error", "msg": "demasiados espectadores"})
+                await ws.close()
+                return ws
+            rol = "espectador"
+            estado.espectadores.add(ws)
+            print(f"[ws] espectador conectado desde {request.remote}")
+
+        await ws.send_json({
+            "type": "bienvenida",
+            "rol": rol,
+            "motores": MOTORES,
+            "limites": {m: LIMITES.get(m) for m in MOTORES},
+            "paso_min": PASO_MIN,
+            "paso_max": PASO_MAX,
+            "watchdog_ms": request.app["watchdog_ms"],
+            "heartbeat_ms": HEARTBEAT_MS,
+        })
+
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
                 break
-            await _procesar_mensaje(ws, rol, msg.data, fuente)
+            await _procesar_mensaje(ws, rol, msg.data, fuente, estado)
     finally:
         if ws is estado.controlador:
             estado.controlador = None
@@ -189,11 +205,13 @@ async def manejar_ws(request):
             print("[ws] controlador desconectado: controles sueltos (brazo congelado)")
         else:
             estado.espectadores.discard(ws)
-            print("[ws] espectador desconectado")
+            if rol == "espectador":
+                print("[ws] espectador desconectado")
     return ws
 
 
-async def _procesar_mensaje(ws, rol, texto, fuente: FuenteWebSocket):
+async def _procesar_mensaje(ws, rol, texto, fuente: FuenteWebSocket,
+                            estado: "EstadoServidor"):
     try:
         datos = json.loads(texto)
         if not isinstance(datos, dict):
@@ -203,6 +221,9 @@ async def _procesar_mensaje(ws, rol, texto, fuente: FuenteWebSocket):
         return
     tipo = datos.get("type")
 
+    # "auth" redundante (p. ej. cliente que ya autenticó por query): ignorar.
+    if tipo == "auth":
+        return
     # El PARO se acepta de CUALQUIER cliente autenticado: es un paro de
     # emergencia y quien está viendo el brazo debe poder detenerlo.
     if tipo == "paro":
@@ -214,13 +235,28 @@ async def _procesar_mensaje(ws, rol, texto, fuente: FuenteWebSocket):
             fuente.latido()
         return
     if rol != "controlador":
-        await ws.send_json({"type": "error",
-                            "msg": "solo lectura: otro operador tiene el control"})
+        if estado.controlador is None or estado.controlador.closed:
+            msg = ("no hay controlador ahora mismo: reconecta para tomar el control "
+                   "(los espectadores no se promueven solos)")
+        else:
+            msg = "solo lectura: otro operador tiene el control"
+        await ws.send_json({"type": "error", "msg": msg})
         return
     if tipo == "control":
-        error = fuente.set_control(datos.get("motor"),
-                                   datos.get("dir"),
-                                   bool(datos.get("active")))
+        # Validación ESTRICTA de tipos: {"active":"false"} (string truthy) o
+        # {"dir":true} moverían el brazo al revés de la intención del cliente.
+        direccion = datos.get("dir")
+        activo = datos.get("active")
+        if isinstance(direccion, bool) or direccion not in (-1, 1):
+            await ws.send_json({"type": "error",
+                                "msg": f"dir debe ser -1 o 1 (recibido {direccion!r})"})
+            return
+        if not isinstance(activo, bool):
+            await ws.send_json({"type": "error",
+                                "msg": f"active debe ser booleano JSON true/false "
+                                       f"(recibido {activo!r})"})
+            return
+        error = fuente.set_control(datos.get("motor"), int(direccion), activo)
         if error:
             await ws.send_json({"type": "error", "msg": error})
     elif tipo == "soltar_todo":
@@ -238,64 +274,77 @@ async def _procesar_mensaje(ws, rol, texto, fuente: FuenteWebSocket):
 # Tarea periódica: publicar estado + vigilar el hilo de control
 # ---------------------------------------------------------------------------
 
+async def _enviar_con_timeout(cliente, mensaje) -> bool:
+    """Un socket medio muerto (TCP sin confirmar) no puede bloquear el
+    broadcast: si el envío no completa a tiempo, se cierra esa conexión
+    (el heartbeat de protocolo la habría matado igual, pero más tarde)."""
+    try:
+        await asyncio.wait_for(cliente.send_json(mensaje), timeout=ENVIO_TIMEOUT_S)
+        return True
+    except Exception:
+        try:
+            await asyncio.wait_for(cliente.close(), timeout=ENVIO_TIMEOUT_S)
+        except Exception:
+            pass
+        return False
+
+
+async def vigilar_control(app):
+    """Tarea DEDICADA (sin envíos de red que puedan bloquearla): si el bucle
+    de control muere, apaga el servidor para que main() desconecte el brazo."""
+    estado: EstadoServidor = app["estado"]
+    try:
+        while True:
+            await asyncio.sleep(0.2)
+            if estado.control_terminado.is_set() and not estado.apagando:
+                estado.apagando = True
+                print("[servidor] el bucle de control terminó: apagando el servidor...")
+                try:
+                    signal.raise_signal(signal.SIGINT)
+                except Exception:
+                    os.kill(os.getpid(), signal.SIGINT)
+                return
+    except asyncio.CancelledError:
+        return
+
+
 async def publicar_estado(app):
     estado: EstadoServidor = app["estado"]
     fuente = estado.fuente
     try:
         while True:
             await asyncio.sleep(ESTADO_CADA_MS / 1000.0)
-
-            if estado.control_terminado.is_set() and not estado.apagando:
-                # El bucle de control murió (p. ej. fallos de bus): apagar
-                # el servidor para que main() desconecte el brazo con orden.
-                estado.apagando = True
-                print("[servidor] el bucle de control terminó: apagando el servidor...")
-                for cliente in [estado.controlador, *estado.espectadores]:
-                    if cliente is not None and not cliente.closed:
-                        try:
-                            await cliente.send_json({
-                                "type": "error",
-                                "msg": "el bucle de control terminó; servidor apagándose",
-                            })
-                        except Exception:
-                            pass
-                try:
-                    signal.raise_signal(signal.SIGINT)
-                except Exception:
-                    os.kill(os.getpid(), signal.SIGINT)
-                return
-
             snap = fuente.instantanea()
             if snap is None:
                 continue
             mensaje = {"type": "estado", **snap}
-            destinos = [estado.controlador, *estado.espectadores]
-            for cliente in destinos:
+            for cliente in [estado.controlador, *list(estado.espectadores)]:
                 if cliente is None or cliente.closed:
                     continue
-                try:
-                    await cliente.send_json(mensaje)
-                except Exception:
-                    pass  # el cierre del socket lo gestiona su handler
+                await _enviar_con_timeout(cliente, mensaje)
     except asyncio.CancelledError:
         return
 
 
 async def al_arrancar(app):
     app["tarea_estado"] = asyncio.create_task(publicar_estado(app))
+    app["tarea_vigia"] = asyncio.create_task(vigilar_control(app))
 
 
 async def al_apagar(app):
     estado: EstadoServidor = app["estado"]
     estado.apagando = True
-    tarea = app.get("tarea_estado")
-    if tarea is not None:
-        tarea.cancel()
-    # Cerrar los WS abiertos para que run_app no se quede colgado.
+    for clave in ("tarea_estado", "tarea_vigia"):
+        tarea = app.get(clave)
+        if tarea is not None:
+            tarea.cancel()
+    # Avisar y cerrar los WS abiertos para que run_app no se quede colgado.
     for cliente in [estado.controlador, *list(estado.espectadores)]:
         if cliente is not None and not cliente.closed:
+            await _enviar_con_timeout(
+                cliente, {"type": "error", "msg": "servidor apagándose"})
             try:
-                await cliente.close()
+                await asyncio.wait_for(cliente.close(), timeout=ENVIO_TIMEOUT_S)
             except Exception:
                 pass
 
@@ -338,8 +387,17 @@ def parsear_argumentos() -> argparse.Namespace:
         p.error(f"--paso debe estar entre {PASO_MIN} y {PASO_MAX}")
     if not (WATCHDOG_MS_MIN <= args.watchdog_ms <= WATCHDOG_MS_MAX):
         p.error(f"--watchdog-ms debe estar entre {WATCHDOG_MS_MIN} y {WATCHDOG_MS_MAX}")
-    if args.host == "0.0.0.0":
-        p.error("no bindear a 0.0.0.0: usa la IP concreta (el túnel público es el paso 5)")
+    # Nunca escuchar en TODAS las interfaces (el túnel público es el paso 5).
+    # Cubre 0.0.0.0 y sus alias: "::", "", "0", "*", "0:0:...:0".
+    host = args.host.strip()
+    if host in ("", "0", "*"):
+        p.error("no bindear a todas las interfaces: usa una IP concreta")
+    try:
+        if ipaddress.ip_address(host).is_unspecified:
+            p.error("no bindear a todas las interfaces (0.0.0.0/::): usa una IP concreta")
+    except ValueError:
+        pass  # hostname: se deja pasar
+    args.host = host
     return args
 
 
@@ -429,8 +487,10 @@ def main() -> int:
         print(f"Servidor en http://{args.host}:{args.puerto}/   (WebSocket en /ws)")
         print(f"Watchdog: {args.watchdog_ms} ms | heartbeat recomendado: {HEARTBEAT_MS} ms")
         print("Ctrl+C para apagar (desconecta el brazo: torque off, el brazo CAE).")
+        # access_log=None: que ninguna configuración de logging registre las
+        # URLs (un token pasado por query no debe acabar en un log).
         web.run_app(app, host=args.host, port=args.puerto,
-                    print=None, handle_signals=True)
+                    print=None, handle_signals=True, access_log=None)
     except KeyboardInterrupt:
         pass
     except Exception:
@@ -463,6 +523,16 @@ def main() -> int:
             print(f"AVISO: error al desconectar: {type(e).__name__}: {e}")
             print("Si el brazo quedó rígido (con torque): sosténlo con una mano y")
             print("entonces corta la alimentación de 12V (al cortarla, el brazo cae).")
+        # Restaurar Ctrl+C; y si el hilo de control sigue atascado (I/O serie),
+        # salir de forma forzada en vez de dejar un proceso ininterrumpible.
+        try:
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+        except (ValueError, OSError):
+            pass
+        if hilo.is_alive():
+            print("El hilo de control sigue atascado: salida forzada.")
+            print("Si el brazo quedó rígido: sosténlo y corta el 12V.")
+            os._exit(codigo_salida or 1)
     return codigo_salida
 
 

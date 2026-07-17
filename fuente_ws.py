@@ -141,12 +141,14 @@ class FuenteWebSocket(FuenteDeComandos):
         with self._lock:
             self._ultimo_estado = estado  # bucle_control entrega dicts frescos
 
-            if self._salir:
-                cmd.salir = True
-                return cmd
+            # El PARO se consume ANTES del early-return de salir: un paro
+            # simultáneo con el apagado del servidor debe cortar el torque.
             if self._paro:
                 cmd.paro = True
                 self._paro = False  # consumido; el núcleo latchea su propio paro
+            if self._salir:
+                cmd.salir = True
+                return cmd
             if self._rearmar:
                 cmd.rearmar = True
                 self._rearmar = False
@@ -173,6 +175,21 @@ class FuenteWebSocket(FuenteDeComandos):
                         "⚠ WATCHDOG: sin mensajes del controlador; brazo CONGELADO "
                         "en su posición (torque sigue activo)."
                     )
+                # Caminar el objetivo hacia la posición REAL mientras no hay
+                # controlador vivo: si el objetivo quedó adelantado (hasta la
+                # correa) por una obstrucción, el brazo NO debe recorrer ese
+                # residuo al liberarse minutos después sin nadie al mando.
+                # Esto solo acerca el objetivo a donde el brazo YA está:
+                # detiene movimiento pendiente, jamás lo genera.
+                if not estado.paro:
+                    for motor, obj in estado.objetivo.items():
+                        pos = estado.posiciones.get(motor)
+                        if pos is None:
+                            continue
+                        resto = pos - obj
+                        if abs(resto) > 1e-6:
+                            cmd.deltas[motor] = max(-self._paso,
+                                                    min(self._paso, resto))
         return cmd
 
     def descripcion_paso(self) -> str:

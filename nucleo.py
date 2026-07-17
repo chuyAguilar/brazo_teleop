@@ -275,6 +275,11 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
             for aviso in cmd.avisos:
                 print(aviso)
             atender_paro(cmd)
+            if cmd.rearmar:
+                # No rearmar a ciegas con posiciones viejas; avisar para que
+                # el operador (quizá remoto) sepa que debe reintentar.
+                print("Rearme IGNORADO durante fallo del bus; reintenta cuando "
+                      "la lectura se recupere.")
             if cmd.salir:
                 print("\nSaliendo del bucle de control...")
                 return
@@ -315,11 +320,13 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
         if cmd.avisos:
             bloque_en_pantalla = False
 
+        # El PARO se atiende ANTES de salir (igual que en la rama de fallo):
+        # un paro simultáneo con el apagado debe cortar el torque primero.
+        atender_paro(cmd)
         if cmd.salir:
             print("\nSaliendo del bucle de control...")
             return
 
-        atender_paro(cmd)
         if paro and cmd.rearmar and not cmd.paro:
             # Refrescar Goal_Position ANTES de reactivar el torque: si el
             # firmware retomara el goal previo al paro, habría un tirón.
