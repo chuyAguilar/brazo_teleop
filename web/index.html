@@ -82,6 +82,14 @@
     background:var(--acento); border-radius:2px; left:50%;
   }
 
+  #video-caja{ position:relative; background:#000; border-radius:8px;
+               overflow:hidden; aspect-ratio:4/3 }
+  #video{ display:block; width:100%; height:100%; object-fit:contain }
+  #video-placeholder{ position:absolute; inset:0; display:flex;
+                      align-items:center; justify-content:center;
+                      color:var(--tenue); font-size:.9rem; text-align:center;
+                      padding:12px }
+
   .fila-paso{ display:flex; align-items:center; gap:12px }
   .fila-paso label{ font-size:.9rem; color:var(--tenue); white-space:nowrap }
   input[type=range]{ flex:1; accent-color:var(--acento) }
@@ -142,6 +150,13 @@
   servidor congela el brazo.
 </div>
 
+<section id="tarjeta-video" class="tarjeta" hidden>
+  <div id="video-caja">
+    <img id="video" alt="Video en vivo del brazo" hidden>
+    <div id="video-placeholder">📷 Cámara no disponible — el control sigue funcionando.</div>
+  </div>
+</section>
+
 <section id="articulaciones" class="tarjeta" hidden></section>
 
 <section id="tarjeta-paso" class="tarjeta" hidden>
@@ -198,6 +213,8 @@ const ui = {
   articulaciones: $("articulaciones"), tarjetaPaso: $("tarjeta-paso"),
   paso: $("paso"), pasoValor: $("paso-valor"),
   mensaje: $("mensaje"), btnParo: $("btn-paro"), btnRearmar: $("btn-rearmar"),
+  tarjetaVideo: $("tarjeta-video"), video: $("video"),
+  videoPlaceholder: $("video-placeholder"),
 };
 
 let ws = null;
@@ -217,6 +234,9 @@ let ajustandoPaso = false;
 let desconexionPedida = false;
 let huboApertura = false;       // distingue "no se pudo conectar" de "se cayó"
 let ultimoErrorServidor = null; // {texto, ts}: para no pisarlo al cerrarse
+let sesion = null;              // token de SESIÓN para el video (nunca el real)
+let contadorVideo = 0;          // fuerza reconexión del <img> al reintentar
+let timerVideo = null;
 
 function enviar(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -243,6 +263,29 @@ function actualizarHabilitacion() {
   ui.btnParo.disabled = !(ws && rol);      // cualquier rol conectado puede PARAR
   ui.btnRearmar.disabled = !(rol === "controlador" && paroActivo);
 }
+
+/* ---------------- video (MJPEG, con token de sesión) ---------------- */
+
+function intentarVideo() {
+  if (!ws || !sesion) return;
+  clearTimeout(timerVideo); timerVideo = null;
+  contadorVideo++;
+  ui.video.hidden = false;
+  ui.videoPlaceholder.hidden = true;
+  // Token de SESIÓN (efímero, emitido en la bienvenida): el BRAZO_TOKEN real
+  // jamás va en una URL. &v= fuerza reconexión del stream al reintentar.
+  ui.video.src = "/camara?s=" + encodeURIComponent(sesion) + "&v=" + contadorVideo;
+}
+
+function videoNoDisponible() {
+  ui.video.hidden = true;
+  ui.video.removeAttribute("src");   // corta el stream del <img>
+  ui.videoPlaceholder.hidden = false;
+  clearTimeout(timerVideo);
+  timerVideo = null;
+  if (ws && sesion) timerVideo = setTimeout(intentarVideo, 5000);  // reintento suave
+}
+ui.video.addEventListener("error", videoNoDisponible);
 
 /* ---------------- heartbeat ---------------- */
 
@@ -318,6 +361,11 @@ function alCerrarse() {
   pararLatido();
   clearInterval(timerFrescura); timerFrescura = null;
   clearTimeout(timerConexion); timerConexion = null;
+  clearTimeout(timerVideo); timerVideo = null;
+  sesion = null;                     // la sesión murió con el WS
+  ui.video.hidden = true;
+  ui.video.removeAttribute("src");   // corta el stream de video
+  ui.videoPlaceholder.hidden = false;
   pulsados.clear();
   ws = null; rol = null;
   paroActivo = false; primerEstado = false; datosViejos = false;
@@ -363,6 +411,12 @@ function alRecibirBienvenida(b) {
   ui.articulaciones.hidden = false;
   ui.tarjetaPaso.hidden = false;
   ui.paso.min = b.paso_min; ui.paso.max = b.paso_max;
+
+  // Video: la tarjeta se muestra siempre; con sesión se intenta el stream y
+  // sin cámara el placeholder deja claro que el control sigue funcionando.
+  sesion = typeof b.sesion === "string" ? b.sesion : null;
+  ui.tarjetaVideo.hidden = false;
+  if (sesion) intentarVideo(); else videoNoDisponible();
 
   // Cadencia real del heartbeat: la que anuncia el servidor, acotada para
   // conservar margen frente a su watchdog (>=5 pings por ventana).

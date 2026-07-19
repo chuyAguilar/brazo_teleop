@@ -56,3 +56,14 @@ MAX_ESPECTADORES = 5
 # desconectar (nadie sostiene el brazo en remoto; ver README: dejarlo en
 # posición segura antes de apagar).
 PAUSA_APAGADO_S = 3.0
+
+# --- Cámara (paso 4) ---
+# Regla #1: el video NUNCA afecta al control. Valores modestos a propósito:
+# el stream pasa por el túnel (a veces con datos móviles). Ajustables aquí.
+CAMARA_ANCHO = 640
+CAMARA_ALTO = 480
+CAMARA_FPS = 15
+CAMARA_CALIDAD_JPEG = 70
+CAMARA_REINTENTO_S = 3.0    # reapertura suave tras un fallo de captura
+CAMARA_MAX_STREAMS = 3      # streams MJPEG simultáneos como máximo
+CAMARA_TIMEOUT_ENVIO_S = 5.0  # un cliente de video colgado libera su hueco

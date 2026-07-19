@@ -172,6 +172,18 @@ Con el servidor corriendo, abre **`http://<IP-del-servidor>:8765/`** en cualquie
 
 Reporta latencia percibida, cualquier movimiento no ordenado (especialmente tras un rearme) y los mensajes del servidor.
 
+### Cámara — video en vivo (paso 4, fase a)
+
+Video MJPEG de una webcam USB en la misma página, servido por el mismo servidor (y por el mismo túnel). **La cámara es totalmente opcional y NUNCA afecta al control**: sin webcam (o si falla en caliente) el servidor arranca, el control funciona igual y la página muestra «📷 Cámara no disponible».
+
+- **Auto-detección al arrancar**: se enumeran los `/dev/video*`, se prueba cuáles **entregan frame** de verdad y se etiquetan con su nombre (`/sys/class/video4linux/videoN/name`). Se usa la primera que funcione; `--camara N` fuerza una e `--sin-camara` deshabilita el video.
+- **Captura en hilo dedicado** (OpenCV, ya instalado con LeRobot): buffer de último frame con lock; 640×480 @ 15 fps, JPEG 70 (ajustable en `config_ws.py`); si la cámara falla, reintento suave cada 3 s.
+- **`GET /camara`**: stream MJPEG (máx. 3 simultáneos). **`GET /camaras`**: lista detectada. Ambos requieren el **token de sesión** (`?s=...`) que el servidor emite al autenticar el WS — el `BRAZO_TOKEN` real jamás va en una URL. La sesión muere con la conexión y su stream se corta solo.
+- Mensajes WS (solo controlador): `{"type":"camara","indice":N}` cambia de cámara sin reiniciar; `{"type":"reescanear_camaras"}` re-escanea si conectas una después.
+- La webcam va **conectada directo al laptop** (no por hub, igual que los brazos).
+
+**Validación de la fase (a)** (webcam conectada): arrancar el servidor → la consola lista las cámaras detectadas; abrir la página → se ve el video sobre los controles; **mover el brazo con el video corriendo** (el control no debe degradarse — en las pruebas con brazo simulado: 53.3 acciones/s con y sin 3 streams); desconectar la webcam en caliente → el control sigue y aparece el placeholder (reintento automático al reconectarla); `--sin-camara` → todo funciona sin video. Reporta fluidez del video por el túnel (si va pesado, bajamos fps/calidad en `config_ws.py`).
+
 **Secuencia de validación de la fase (a)** (primera sesión con `--paso 0.25` en el servidor):
 
 1. `mover 4 + 1` mueve wrist_flex y se detiene solo.
@@ -198,6 +210,7 @@ Reporta latencia percibida, los mensajes del servidor y cualquier movimiento bru
 | `servidor_ws.py` | Servidor HTTP+WS: hilo de control + hilo de red, token, roles, cierre limpio |
 | `cliente_prueba.py` | Cliente de consola de la fase (a), con las pruebas del watchdog |
 | `web/index.html` | Página de teleoperación (fase b): panel autocontenido HTML+CSS+JS servido por `servidor_ws.py`, sin dependencias externas |
+| `camara.py` | Captura de webcam en hilo dedicado, aislada del control (detección, buffer JPEG, reintentos) |
 | `rangos_observados.json` | Generado por V1 al salir: mín/máx real por articulación |
 
 ## Próximo
