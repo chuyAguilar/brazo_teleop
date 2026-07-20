@@ -103,6 +103,8 @@ class EstadoServidor:
         self.camaras_detectadas: list = []
         self.sesiones: dict = {}         # token_sesion -> WebSocketResponse
         self.streams_camara = 0
+        self.streams_por_sesion: dict = {}   # token_sesion -> n streams
+        self.reescaneando = False
 
 
 def token_valido(estado: EstadoServidor, recibido) -> bool:
@@ -172,38 +174,64 @@ async def manejar_camara(request):
         return web.Response(status=503, text=f"cámara no disponible ({detalle})")
     if estado.streams_camara >= CAMARA_MAX_STREAMS:
         return web.Response(status=503, text="demasiados streams de video")
+    if estado.streams_por_sesion.get(s, 0) >= 1:
+        # una pestaña por sesión: una sola sesión no puede acaparar el cupo
+        # global y dejar sin video al operador
+        return web.Response(status=503, text="esta sesión ya tiene un stream")
 
+    # Reservar el hueco SIN ningún await entre chequeo e incremento.
+    estado.streams_camara += 1
+    estado.streams_por_sesion[s] = estado.streams_por_sesion.get(s, 0) + 1
+    periodo = 1.0 / max(1, CAMARA_FPS)
+    version_enviada = -1
     resp = web.StreamResponse(status=200, headers={
         "Content-Type": "multipart/x-mixed-replace; boundary=frame",
         "Cache-Control": "no-store",
     })
-    await resp.prepare(request)
-    estado.streams_camara += 1
-    periodo = 1.0 / max(1, CAMARA_FPS)
-    version_enviada = -1
     try:
+        await resp.prepare(request)
         while True:
             await asyncio.sleep(periodo)
             # La sesión murió (WS cerrado) o el servidor se apaga: cortar.
             if estado.apagando or not sesion_valida(estado, s):
                 break
             frame, version = hilo.frame_y_version()
-            if frame is None or version == version_enviada:
+            if frame is None:
+                # La cámara murió (el hilo LIMPIA el buffer al perder señal):
+                # cerrar el stream para que el <img> dispare error y la página
+                # muestre el placeholder — jamás un frame congelado que
+                # parezca video en vivo.
+                break
+            if version == version_enviada:
                 continue  # sin frame nuevo: no gastar túnel repitiendo el mismo
             version_enviada = version
             parte = (b"--frame\r\nContent-Type: image/jpeg\r\n"
                      + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
                      + frame + b"\r\n")
-            # Un cliente de video colgado no puede retener su hueco para siempre.
-            await asyncio.wait_for(resp.write(parte),
-                                   timeout=CAMARA_TIMEOUT_ENVIO_S)
-    except (asyncio.CancelledError, asyncio.TimeoutError,
-            ConnectionResetError, ConnectionError):
-        pass  # cliente desconectado o colgado: silencio, no es noticia
+            try:
+                # Un cliente de video colgado no puede retener su hueco.
+                await asyncio.wait_for(resp.write(parte),
+                                       timeout=CAMARA_TIMEOUT_ENVIO_S)
+            except asyncio.TimeoutError:
+                # Forzar el cierre del transporte: sin esto, aiohttp esperaría
+                # el write_eof contra el socket atascado (~15 min de fd zombi).
+                try:
+                    if request.transport is not None:
+                        request.transport.close()
+                except Exception:
+                    pass
+                break
+    except (asyncio.CancelledError, ConnectionResetError, ConnectionError):
+        pass  # cliente desconectado: silencio, no es noticia
     except Exception:
         pass  # un stream caído JAMÁS toca al resto del servidor
     finally:
         estado.streams_camara -= 1
+        n = estado.streams_por_sesion.get(s, 1) - 1
+        if n <= 0:
+            estado.streams_por_sesion.pop(s, None)
+        else:
+            estado.streams_por_sesion[s] = n
     return resp
 
 
@@ -378,21 +406,71 @@ async def _procesar_mensaje(ws, rol, texto, fuente: FuenteWebSocket,
         else:
             estado.hilo_camara.cambiar_camara(indice)
             print(f"[camara] el controlador cambió a la cámara {indice}")
-            await difundir_camaras(estado, activa=indice)
+            # Difundir desde una tarea propia: el bucle de recepción del
+            # CONTROLADOR no puede esperar por los sockets de otros (si se
+            # atascara >watchdog, una acción de cámara congelaría el brazo).
+            asyncio.create_task(difundir_camaras(estado, activa=indice))
     elif tipo == "reescanear_camaras":
-        print("[camara] re-escaneo pedido por el controlador...")
-        try:
-            lista = await asyncio.get_event_loop().run_in_executor(
-                None, modulo_camara.detectar_camaras)
-        except Exception as e:
-            lista = estado.camaras_detectadas
-            print(f"[camara] re-escaneo falló: {type(e).__name__}: {e}")
+        # NUNCA esperar la detección aquí: bloquearía el bucle de recepción
+        # del controlador (pings incluidos) y dispararía el watchdog — la
+        # cámara frenando al control, justo lo que la regla #1 prohíbe.
+        if estado.reescaneando:
+            await ws.send_json({"type": "info", "msg": "ya hay un re-escaneo en curso"})
         else:
+            estado.reescaneando = True
+            print("[camara] re-escaneo pedido por el controlador (en segundo plano)...")
+            asyncio.create_task(_tarea_reescanear(estado))
+    else:
+        await ws.send_json({"type": "error", "msg": f"tipo desconocido: {tipo!r}"})
+
+
+async def _detectar_en_hilo_daemon(omitir, timeout_s=20.0):
+    """Detección en un hilo DAEMON puente a un Future (no el default executor:
+    sus hilos no-daemon harían al atexit esperar un cv2 colgado y el proceso
+    quedaría zombi tras el apagado). Devuelve None si vence el timeout."""
+    loop = asyncio.get_running_loop()
+    futuro = loop.create_future()
+
+    def trabajo():
+        try:
+            lista = modulo_camara.detectar_camaras(omitir=omitir)
+        except Exception:
+            lista = []
+        def resolver():
+            if not futuro.done():
+                futuro.set_result(lista)
+        loop.call_soon_threadsafe(resolver)
+
+    threading.Thread(target=trabajo, daemon=True, name="reescaneo-camaras").start()
+    try:
+        return await asyncio.wait_for(futuro, timeout=timeout_s)
+    except asyncio.TimeoutError:
+        return None
+
+
+async def _tarea_reescanear(estado: "EstadoServidor") -> None:
+    try:
+        _, _, activa = (estado.hilo_camara.estado()
+                        if estado.hilo_camara else (None, None, None))
+        # No sondear la cámara ACTIVA (V4L2 daría EBUSY y la expulsaría de
+        # la lista); se fusiona directamente: si está emitiendo, funciona.
+        lista = await _detectar_en_hilo_daemon(omitir=activa)
+        if lista is None:
+            print("[camara] re-escaneo lento: se conserva la lista anterior")
+        else:
+            if activa is not None and activa not in {c["indice"] for c in lista}:
+                previa = next((c for c in estado.camaras_detectadas
+                               if c["indice"] == activa), None)
+                lista.append(previa or {"indice": activa,
+                                        "nombre": f"Cámara {activa}"})
+                lista.sort(key=lambda c: c["indice"])
             estado.camaras_detectadas = lista
             print(f"[camara] re-escaneo: {len(lista)} cámara(s)")
         await difundir_camaras(estado)
-    else:
-        await ws.send_json({"type": "error", "msg": f"tipo desconocido: {tipo!r}"})
+    except Exception as e:
+        print(f"[camara] re-escaneo falló: {type(e).__name__}: {e}")
+    finally:
+        estado.reescaneando = False
 
 
 async def difundir_camaras(estado: "EstadoServidor", activa=None) -> None:
@@ -454,7 +532,12 @@ async def publicar_estado(app):
             snap = fuente.instantanea()
             if snap is None:
                 continue
-            mensaje = {"type": "estado", **snap}
+            # Estado de la cámara en el broadcast: es el canal FIABLE con el
+            # que la página distingue "video en vivo" de "frame congelado"
+            # (los navegadores no siempre disparan error al cortarse un MJPEG).
+            estado_camara = (estado.hilo_camara.estado()[0]
+                             if estado.hilo_camara else None)
+            mensaje = {"type": "estado", **snap, "camara": estado_camara}
             for cliente in [estado.controlador, *list(estado.espectadores)]:
                 if cliente is None or cliente.closed:
                     continue
@@ -575,6 +658,45 @@ def main() -> int:
     print("déjalo en posición segura ANTES de operar y antes de apagar el servidor.")
     print("=" * 70)
 
+    # --- Cámara: detección ANTES de tocar el brazo, con tope de tiempo ---
+    # Un driver v4l2 podrido no puede coincidir con un brazo ya torqueado ni
+    # colgar el arranque: si esto tarda o falla, el video se deshabilita y
+    # el control sigue su camino intacto.
+    hilo_camara = None
+    camaras_detectadas: list = []
+    if args.sin_camara:
+        print("[camara] Video deshabilitado (--sin-camara).")
+    else:
+        print("[camara] Detectando webcams (máx. 15 s; no afecta al control)...")
+        try:
+            camaras_detectadas = modulo_camara.detectar_camaras_con_timeout(15.0)
+        except Exception as e:
+            camaras_detectadas = []
+            print(f"[camara] Detección falló ({type(e).__name__}: {e}); "
+                  "el video queda deshabilitado, el control sigue.")
+        for c in camaras_detectadas:
+            print(f"[camara]   {c['indice']}: {c['nombre']}")
+        if args.camara is not None:
+            indice_inicial = args.camara
+            if indice_inicial not in {c["indice"] for c in camaras_detectadas}:
+                print(f"[camara] AVISO: la cámara {indice_inicial} (--camara) no "
+                      "pasó la detección; se intentará igual.")
+                camaras_detectadas.append(
+                    {"indice": indice_inicial,
+                     "nombre": modulo_camara.nombre_camara(indice_inicial)})
+        elif camaras_detectadas:
+            indice_inicial = camaras_detectadas[0]["indice"]
+        else:
+            indice_inicial = None
+            print("[camara] Sin webcams: el video queda deshabilitado "
+                  "(el control funciona igual).")
+        if indice_inicial is not None:
+            nombre = next((c["nombre"] for c in camaras_detectadas
+                           if c["indice"] == indice_inicial), f"Cámara {indice_inicial}")
+            print(f"[camara] Usando la cámara {indice_inicial} ({nombre}).")
+        hilo_camara = modulo_camara.HiloCamara(indice_inicial)
+        hilo_camara.start()
+
     try:
         puerto = resolver_puerto()
     except RuntimeError as e:
@@ -611,38 +733,6 @@ def main() -> int:
         traceback.print_exc()
         limpiar_conexion_fallida(brazo)
         return 1
-
-    # --- Cámara (opcional; su fallo NUNCA impide arrancar el control) ---
-    hilo_camara = None
-    camaras_detectadas: list = []
-    if args.sin_camara:
-        print("[camara] Video deshabilitado (--sin-camara).")
-    else:
-        print("[camara] Detectando webcams (no afecta al control)...")
-        try:
-            camaras_detectadas = modulo_camara.detectar_camaras()
-        except Exception as e:
-            camaras_detectadas = []
-            print(f"[camara] Detección falló ({type(e).__name__}: {e}); "
-                  "el video queda deshabilitado, el control sigue.")
-        for c in camaras_detectadas:
-            print(f"[camara]   {c['indice']}: {c['nombre']}")
-        if args.camara is not None:
-            indice_inicial = args.camara
-            if indice_inicial not in {c["indice"] for c in camaras_detectadas}:
-                print(f"[camara] AVISO: la cámara {indice_inicial} (--camara) no "
-                      "pasó la detección; se intentará igual.")
-                camaras_detectadas.append(
-                    {"indice": indice_inicial,
-                     "nombre": modulo_camara.nombre_camara(indice_inicial)})
-        elif camaras_detectadas:
-            indice_inicial = camaras_detectadas[0]["indice"]
-        else:
-            indice_inicial = None
-            print("[camara] Sin webcams: el video queda deshabilitado "
-                  "(el control funciona igual).")
-        hilo_camara = modulo_camara.HiloCamara(indice_inicial)
-        hilo_camara.start()
 
     fuente = FuenteWebSocket(paso=args.paso, watchdog_ms=args.watchdog_ms)
     app = crear_app(fuente, token, args.watchdog_ms,

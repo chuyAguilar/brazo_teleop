@@ -266,26 +266,66 @@ function actualizarHabilitacion() {
 
 /* ---------------- video (MJPEG, con token de sesión) ---------------- */
 
+const TXT_SIN_CAMARA = "📷 Cámara no disponible — el control sigue funcionando.";
+const TXT_SIN_CONEXION = "Sin conexión.";
+const TXT_STREAM = "📷 No se pudo abrir el video (¿límite de espectadores de " +
+                   "video?) — reintentando…";
+let camaraEstado = null;      // último campo "camara" del mensaje estado
+let timerRevelar = null;
+let errorVideoReciente = false;
+
+function ponerPlaceholder(texto) {
+  clearTimeout(timerRevelar); timerRevelar = null;
+  ui.video.hidden = true;
+  ui.videoPlaceholder.textContent = texto;
+  ui.videoPlaceholder.hidden = false;
+}
+
+function cortarVideo() {
+  clearTimeout(timerVideo); timerVideo = null;
+  clearTimeout(timerRevelar); timerRevelar = null;
+  ui.video.hidden = true;
+  ui.video.removeAttribute("src");   // corta la conexión del <img>
+}
+
+function mostrarVideo() {
+  if (!ui.video.getAttribute("src")) return;
+  ui.video.hidden = false;
+  ui.videoPlaceholder.hidden = true;
+}
+
 function intentarVideo() {
   if (!ws || !sesion) return;
   clearTimeout(timerVideo); timerVideo = null;
   contadorVideo++;
-  ui.video.hidden = false;
-  ui.videoPlaceholder.hidden = true;
+  errorVideoReciente = false;
   // Token de SESIÓN (efímero, emitido en la bienvenida): el BRAZO_TOKEN real
   // jamás va en una URL. &v= fuerza reconexión del stream al reintentar.
+  // El placeholder se queda puesto hasta que el stream entregue de verdad:
+  // sin parpadeo placeholder/negro en cada reintento cuando no hay cámara.
   ui.video.src = "/camara?s=" + encodeURIComponent(sesion) + "&v=" + contadorVideo;
+  clearTimeout(timerRevelar);
+  timerRevelar = setTimeout(() => {
+    // algunos navegadores no disparan 'load' con MJPEG: revelar el <img>
+    // si en 1,5 s no hubo error
+    if (!errorVideoReciente && ui.video.getAttribute("src")) mostrarVideo();
+  }, 1500);
 }
 
-function videoNoDisponible() {
-  ui.video.hidden = true;
-  ui.video.removeAttribute("src");   // corta el stream del <img>
-  ui.videoPlaceholder.hidden = false;
-  clearTimeout(timerVideo);
-  timerVideo = null;
-  if (ws && sesion) timerVideo = setTimeout(intentarVideo, 5000);  // reintento suave
-}
-ui.video.addEventListener("error", videoNoDisponible);
+ui.video.addEventListener("load", mostrarVideo);
+ui.video.addEventListener("error", () => {
+  errorVideoReciente = true;
+  cortarVideo();
+  if (!ws || !sesion) { ponerPlaceholder(TXT_SIN_CONEXION); return; }
+  if (camaraEstado === "activa") {
+    // la cámara está bien: el fallo es del stream (p. ej. cupo lleno)
+    ponerPlaceholder(TXT_STREAM);
+    timerVideo = setTimeout(intentarVideo, 5000);
+  } else {
+    // sin cámara: el campo "camara" del estado avisará cuándo reintentar
+    ponerPlaceholder(TXT_SIN_CAMARA);
+  }
+});
 
 /* ---------------- heartbeat ---------------- */
 
@@ -361,11 +401,10 @@ function alCerrarse() {
   pararLatido();
   clearInterval(timerFrescura); timerFrescura = null;
   clearTimeout(timerConexion); timerConexion = null;
-  clearTimeout(timerVideo); timerVideo = null;
   sesion = null;                     // la sesión murió con el WS
-  ui.video.hidden = true;
-  ui.video.removeAttribute("src");   // corta el stream de video
-  ui.videoPlaceholder.hidden = false;
+  camaraEstado = null;
+  cortarVideo();
+  ponerPlaceholder(TXT_SIN_CONEXION);
   pulsados.clear();
   ws = null; rol = null;
   paroActivo = false; primerEstado = false; datosViejos = false;
@@ -415,8 +454,10 @@ function alRecibirBienvenida(b) {
   // Video: la tarjeta se muestra siempre; con sesión se intenta el stream y
   // sin cámara el placeholder deja claro que el control sigue funcionando.
   sesion = typeof b.sesion === "string" ? b.sesion : null;
+  camaraEstado = null;
   ui.tarjetaVideo.hidden = false;
-  if (sesion) intentarVideo(); else videoNoDisponible();
+  ponerPlaceholder(TXT_SIN_CAMARA);
+  if (sesion) intentarVideo();
 
   // Cadencia real del heartbeat: la que anuncia el servidor, acotada para
   // conservar margen frente a su watchdog (>=5 pings por ventana).
@@ -616,6 +657,24 @@ function alRecibirEstado(e) {
     ui.notaControlador.textContent = e.hay_controlador
       ? "Otro operador tiene el control."
       : "Ahora mismo no hay controlador: reconecta para tomar el control.";
+  }
+
+  // Estado de la cámara (canal fiable: al cortarse un MJPEG no todos los
+  // navegadores disparan 'error', y un frame congelado que parece video en
+  // vivo es peligroso para teleoperar).
+  if ("camara" in e) {
+    const camaraAntes = camaraEstado;
+    camaraEstado = e.camara;
+    if (camaraEstado !== "activa") {
+      if (ui.video.getAttribute("src") || camaraAntes === "activa") {
+        cortarVideo();
+        ponerPlaceholder(camaraEstado
+          ? "📷 Cámara no disponible (" + camaraEstado + ") — el control sigue funcionando."
+          : TXT_SIN_CAMARA);
+      }
+    } else if (!ui.video.getAttribute("src") && !timerVideo) {
+      intentarVideo();  // la cámara volvió: reconectar el stream solo
+    }
   }
 
   if (primeraVez || paroActivo !== paroAntes || habiaDatosViejos) {

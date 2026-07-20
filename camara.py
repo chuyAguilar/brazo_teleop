@@ -52,9 +52,23 @@ def nombre_camara(indice: int) -> str:
         return f"Cámara {indice}"
 
 
-def detectar_camaras() -> list:
+def _abrir_captura(cv2, indice):
+    """VideoCapture con backend V4L2 explícito si existe (mapeo índice<->
+    /dev/videoN garantizado); en otras plataformas, el backend por defecto."""
+    backend = getattr(cv2, "CAP_V4L2", None)
+    if backend is not None:
+        return cv2.VideoCapture(indice, backend)
+    return cv2.VideoCapture(indice)
+
+
+def detectar_camaras(omitir=None) -> list:
     """Enumera /dev/video* y devuelve SOLO los dispositivos que ENTREGAN un
-    frame real (muchos /dev/videoN son solo metadatos y no capturan)."""
+    frame real (muchos /dev/videoN son solo metadatos y no capturan).
+
+    `omitir`: índice que NO se sondea (la cámara ACTIVA en streaming — en
+    V4L2 un segundo open daría EBUSY y la expulsaría de la lista); se incluye
+    directamente en el resultado, porque si está emitiendo, funciona.
+    """
     cv2, detalle = _importar_cv2()
     if cv2 is None:
         print(f"[camara] OpenCV no disponible: {detalle}")
@@ -65,9 +79,12 @@ def detectar_camaras() -> list:
         if not sufijo.isdigit():
             continue
         indice = int(sufijo)
+        if omitir is not None and indice == omitir:
+            encontradas.append({"indice": indice, "nombre": nombre_camara(indice)})
+            continue
         cap = None
         try:
-            cap = cv2.VideoCapture(indice)
+            cap = _abrir_captura(cv2, indice)
             if not cap.isOpened():
                 continue
             ok, frame = cap.read()
@@ -82,6 +99,30 @@ def detectar_camaras() -> list:
                 except Exception:
                     pass
     return encontradas
+
+
+def detectar_camaras_con_timeout(timeout_s=15.0, omitir=None) -> list:
+    """detectar_camaras() en un hilo DAEMON con tope de tiempo: un driver
+    v4l2 podrido (VideoCapture/read sin timeout) no puede colgar el arranque
+    ni el apagado del servidor. Si vence el timeout, devuelve [] y el hilo
+    atascado queda atrás sin estorbar (daemon)."""
+    resultado = []
+    listo = threading.Event()
+
+    def trabajo():
+        try:
+            resultado.extend(detectar_camaras(omitir=omitir))
+        except Exception:
+            pass
+        finally:
+            listo.set()
+
+    threading.Thread(target=trabajo, daemon=True, name="deteccion-camaras").start()
+    if not listo.wait(timeout_s):
+        print(f"[camara] Detección lenta (> {timeout_s:.0f} s): el video queda "
+              "deshabilitado; el control sigue.")
+        return []
+    return list(resultado)
 
 
 class HiloCamara(threading.Thread):
@@ -133,12 +174,21 @@ class HiloCamara(threading.Thread):
             cambio = estado != self._estado
             self._estado = estado
             self._detalle = detalle
+            if estado != "activa":
+                # CLAVE de seguridad visual: sin señal => sin frame. Si el
+                # buffer conservara el último JPEG, el operador vería una
+                # imagen CONGELADA indistinguible de video en vivo mientras
+                # mueve un brazo real. El endpoint corta el stream al ver
+                # None y la página pasa a placeholder.
+                self._ultimo_jpeg = None
         if cambio:  # un aviso por transición; sin spam
-            print(f"[camara] {estado}" + (f" ({detalle})" if detalle else ""))
+            indice = self._indice
+            print(f"[camara] {estado} (cámara {indice})"
+                  + (f" — {detalle}" if detalle else ""))
 
     def _abrir(self, cv2, indice):
         try:
-            cap = cv2.VideoCapture(indice)
+            cap = _abrir_captura(cv2, indice)
             if not cap.isOpened():
                 try:
                     cap.release()
@@ -148,6 +198,21 @@ class HiloCamara(threading.Thread):
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMARA_ANCHO)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMARA_ALTO)
             cap.set(cv2.CAP_PROP_FPS, CAMARA_FPS)
+            # Cola mínima del driver: sin esto, una UVC que ignore el FPS
+            # pedido acumula frames y añade 100-250 ms de retraso constante.
+            try:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:
+                pass
+            # Modo REAL una vez por apertura: si el set() no se aplicó
+            # (pasa en muchas UVC), que se vea en la consola del Linux.
+            try:
+                print(f"[camara] cámara {indice} abierta: "
+                      f"{int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x"
+                      f"{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))} @ "
+                      f"{cap.get(cv2.CAP_PROP_FPS):.0f}fps")
+            except Exception:
+                pass
             return cap
         except Exception:
             return None
@@ -183,6 +248,7 @@ class HiloCamara(threading.Thread):
                     cap = None
                 with self._lock:
                     self._indice = pedido
+                    self._ultimo_jpeg = None  # nada de frames de la cámara vieja
                 if pedido is None:
                     self._poner_estado("no disponible", "sin cámara seleccionada")
                     self._terminar.wait(0.2)

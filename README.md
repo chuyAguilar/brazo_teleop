@@ -5,7 +5,8 @@ Control del brazo follower, construido por capas validadas:
 - **V1: monitor de solo lectura — VALIDADA en hardware (2026-07-15).** Sus rangos reales ya están integrados en `config.py`.
 - **V2: control por teclado — VALIDADA en hardware (2026-07-15)**, incluida la escala de `wrist_roll`. Su bucle (`nucleo.py`) es el núcleo que reutilizan las capas siguientes.
 - **Servidor WebSocket — fase (a): VALIDADA en hardware (2026-07-17)**, watchdog incluido.
-- **Página web — fase (b), esta entrega: pendiente de primera sesión con el brazo físico.** Panel en el navegador (`web/index.html`), validado E2E contra el servidor real con brazo simulado; sigue su secuencia de validación.
+- **Página web — fase (b): VALIDADA en hardware**, en producción por el **túnel Cloudflare (paso 5, validado: se controla desde el celular con datos móviles)**.
+- **Cámara (paso 4) — fase (a), esta entrega: pendiente de validación en hardware.** Video MJPEG de la webcam en la misma página; sigue «Validación de la cámara» en su sección.
 
 ## ⚠️ SEGURIDAD — leer antes de conectar nada
 
@@ -137,6 +138,8 @@ Opciones del servidor:
 | `--hz N` | Frecuencia del bucle de control (5–30, por defecto 15) |
 | `--watchdog-ms N` | Timeout del hombre-muerto (200–2000, por defecto 500) |
 | `--sin-preflight` | Omite el chequeo de servos (solo si el chequeo en sí falla) |
+| `--camara N` | Fuerza el índice de webcam (por defecto: auto-detección) |
+| `--sin-camara` | Deshabilita el video por completo |
 
 ### Cliente de prueba (fase a)
 
@@ -148,6 +151,15 @@ python cliente_prueba.py --url ws://100.72.226.69:8765/ws --token 'el-token'
 ```
 
 Comandos: `m <motor|1-6> <+|->` (mantener), `s` (soltar todo), `mover <motor> <+|-> <seg>` (el `paro` sigue disponible durante el movimiento), `paro`, `rearmar`, `paso <v>`, `salir` — y los dos de la **prueba del watchdog**: `congelar` (pausa el heartbeat con el socket abierto → el brazo debe congelarse en <1 s) y `matar` (mata el proceso de golpe → el servidor suelta los controles al detectar el cierre). `Ctrl+C` en el cliente también detiene el brazo (el cierre del WS congela). **Tras un congelado del watchdog los controles quedan SUELTOS por seguridad**: `latir` reanuda el heartbeat, y hay que re-emitir `m ...` para volver a mover — no es un bug.
+
+**Secuencia de validación del servidor — fase (a), con el cliente de consola** (primera sesión con `--paso 0.25`; VALIDADA en hardware 2026-07-17):
+
+1. `mover 4 + 1` mueve wrist_flex y se detiene solo.
+2. `paro` corta torque — **con el brazo en posición baja/plegada: al parar, cae** — y `rearmar` recupera sin salto.
+3. Con `m 3 +` activo, `congelar` → el brazo se detiene en <1 s **con torque puesto** (el servidor imprime `⚠ WATCHDOG: ...`). `latir` + `m 3 +` para volver a mover.
+4. De nuevo moviéndose, `matar` → el servidor imprime `controlador desconectado: controles sueltos` y el brazo se detiene. Reconecta el cliente (vuelve a ser controlador).
+
+⚠ El respaldo de autenticación `?token=` del WS es SOLO para pruebas contra `127.0.0.1`: **jamás lo uses contra la URL del túnel** (la URL con el token maestro atravesaría — y podría quedar registrada en — el edge de Cloudflare). Por el túnel, siempre auth por primer mensaje (la página y `cliente_prueba.py` ya lo hacen así).
 
 ### Página web — fase (b)
 
@@ -182,16 +194,17 @@ Video MJPEG de una webcam USB en la misma página, servido por el mismo servidor
 - Mensajes WS (solo controlador): `{"type":"camara","indice":N}` cambia de cámara sin reiniciar; `{"type":"reescanear_camaras"}` re-escanea si conectas una después.
 - La webcam va **conectada directo al laptop** (no por hub, igual que los brazos).
 
-**Validación de la fase (a)** (webcam conectada): arrancar el servidor → la consola lista las cámaras detectadas; abrir la página → se ve el video sobre los controles; **mover el brazo con el video corriendo** (el control no debe degradarse — en las pruebas con brazo simulado: 53.3 acciones/s con y sin 3 streams); desconectar la webcam en caliente → el control sigue y aparece el placeholder (reintento automático al reconectarla); `--sin-camara` → todo funciona sin video. Reporta fluidez del video por el túnel (si va pesado, bajamos fps/calidad en `config_ws.py`).
+**Validación de la cámara — paso 4, fase (a)** (webcam USB conectada directo):
 
-**Secuencia de validación de la fase (a)** (primera sesión con `--paso 0.25` en el servidor):
+1. Arrancar el servidor → la consola lista las cámaras detectadas, dice **cuál quedó activa** y con qué modo real se abrió (`cámara N abierta: WxH @ fps`).
+2. Abrir la página → el video aparece sobre los controles (el placeholder solo hasta el primer frame).
+3. **Mover el brazo con el video corriendo**: el control no debe degradarse (referencia con brazo simulado: 53.3 acciones/s con y sin 3 streams).
+4. **Desconectar la webcam en caliente** → el control sigue, y en la página el video se corta y aparece el placeholder «sin señal» (nunca un frame congelado que parezca en vivo). Reconectarla → el video vuelve solo.
+5. Arrancar **sin webcam enchufada** (sin `--sin-camara`): consola `[camara] Sin webcams: el video queda deshabilitado` y el control funciona; enchufarla y pedir re-escaneo.
+6. `--sin-camara` → todo funciona sin video.
+7. Seguridad: `curl -i "http://127.0.0.1:8765/camara"` (sin `?s=`) → `401 sesión inválida`; ídem `/camaras`.
 
-1. `mover 4 + 1` mueve wrist_flex y se detiene solo.
-2. `paro` corta torque — **con el brazo en posición baja/plegada: al parar, cae** — y `rearmar` recupera sin salto.
-3. Con `m 3 +` activo, `congelar` → el brazo se detiene en <1 s **con torque puesto** (el servidor imprime `⚠ WATCHDOG: ...`). `latir` + `m 3 +` para volver a mover.
-4. De nuevo moviéndose, `matar` → el servidor imprime `controlador desconectado: controles sueltos` y el brazo se detiene. Reconecta el cliente (vuelve a ser controlador).
-
-Reporta latencia percibida, los mensajes del servidor y cualquier movimiento brusco.
+Reporta fluidez y latencia del video por el túnel (si va pesado, bajamos fps/calidad/resolución en `config_ws.py`).
 
 ## Estructura
 
@@ -205,7 +218,7 @@ Reporta latencia percibida, los mensajes del servidor y cualquier movimiento bru
 | `teclado.py` | `FuenteTeclado`: stdin en crudo vía termios, sin dependencias, funciona por SSH |
 | `v1_monitor.py` | V1: monitor de solo lectura |
 | `v2_teleop_teclado.py` | V2: control por teclado |
-| `config_ws.py` | Constantes de la capa de red (watchdog, heartbeat, token, bind) |
+| `config_ws.py` | Constantes de la capa de red y de la cámara (watchdog, heartbeat, token, bind, fps/calidad/streams del video) |
 | `fuente_ws.py` | `FuenteWebSocket`: buffer thread-safe + watchdog (misma interfaz que el teclado) |
 | `servidor_ws.py` | Servidor HTTP+WS: hilo de control + hilo de red, token, roles, cierre limpio |
 | `cliente_prueba.py` | Cliente de consola de la fase (a), con las pruebas del watchdog |
@@ -215,4 +228,5 @@ Reporta latencia percibida, los mensajes del servidor y cualquier movimiento bru
 
 ## Próximo
 
-- **Paso 4-5 del roadmap:** cámara al navegador y túnel público (Cloudflare/ngrok) con su propia revisión de seguridad (TLS, tokens de un solo uso, rate limiting).
+- **Cámara — fase (b):** selector de cámara y botón de re-escaneo EN LA PÁGINA (hoy existen solo como mensajes WS `camara`/`reescanear_camaras`), placeholder por estados y toggle «ocultar video» para ahorrar datos móviles.
+- **Futuro:** WebRTC como optimización de latencia del video (MJPEG basta para un brazo lento).
