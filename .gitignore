@@ -1,2 +1,9 @@
+# Bytecode / cachés de Python
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Artefactos generados en tiempo de ejecución (no son código fuente)
+rangos_observados.json
