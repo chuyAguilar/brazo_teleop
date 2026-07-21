@@ -1,0 +1,380 @@
+# DECISIONS — Registro de decisiones de diseño (ADRs)
+
+> Un **ADR** (*Architecture Decision Record*) captura **una** decisión de diseño:
+> el **contexto** que la forzó, la **decisión** tomada y sus **consecuencias**
+> (lo bueno y lo que hay que aceptar a cambio). Sirve para que, dentro de seis
+> meses, recuerdes *por qué* algo está hecho así antes de cambiarlo.
+>
+> Estos ADRs están **reconstruidos a partir del código actual** y de la
+> bitácora del `README.md`. Cada uno apunta a su código con `archivo:línea`.
+> Estado de todos: **Aceptada · vigente** salvo que se indique otra cosa.
+
+## Índice
+
+| # | Decisión |
+|---|---|
+| [ADR-001](#adr-001) | El bucle de control es agnóstico de la fuente de comandos |
+| [ADR-002](#adr-002) | Toda la seguridad de movimiento vive en el bucle, no en las fuentes |
+| [ADR-003](#adr-003) | El watchdog CONGELA con torque activo; nunca corta el torque |
+| [ADR-004](#adr-004) | El puerto se resuelve por serial, sin fallback a un `ttyACM` fijo |
+| [ADR-005](#adr-005) | Preflight con `scservo_sdk` antes de abrir con LeRobot |
+| [ADR-006](#adr-006) | Servidor de dos hilos; la red nunca toca el robot |
+| [ADR-007](#adr-007) | La cámara está totalmente aislada del control |
+| [ADR-008](#adr-008) | Token obligatorio, un solo controlador, PARO de cualquiera |
+| [ADR-009](#adr-009) | Token de sesión efímero para el video; el token real nunca va en una URL |
+| [ADR-010](#adr-010) | Bind a `127.0.0.1` por defecto; exponer requiere `--host` explícito |
+| [ADR-011](#adr-011) | Reintentos ante transitorios del bus half-duplex |
+| [ADR-012](#adr-012) | Unidades normalizadas; `wrist_roll` con clamp manual por ser giro continuo |
+| [ADR-013](#adr-013) | No recalibrar: `connect(calibrate=False)` |
+| [ADR-014](#adr-014) | Página web autocontenida, sin dependencias externas |
+| [ADR-015](#adr-015) | Limpieza a prueba de Ctrl+C, con salida forzada si el serie se atasca |
+| [ADR-016](#adr-016) | API de LeRobot protegida y con diagnóstico cuando no está confirmada |
+
+---
+
+## ADR-001
+### El bucle de control es agnóstico de la fuente de comandos
+
+**Contexto.** El proyecto empezó con control por teclado, pero desde el principio
+se sabía que vendrían más formas de mandar órdenes (red, y a futuro un brazo
+*leader*). Reescribir la lógica de movimiento y de seguridad en cada una habría
+multiplicado los errores.
+
+**Decisión.** Definir una interfaz `FuenteDeComandos` con un único método
+`sondear(estado) -> Comando`, y que `bucle_control` dependa solo de esa interfaz,
+nunca de una fuente concreta (`nucleo.py:46-73`, `nucleo.py:202`).
+
+**Consecuencias.**
+- ✅ Teclado (`teclado.py:176`) y red (`fuente_ws.py:29`) comparten el mismo
+  bucle sin duplicar nada.
+- ✅ El **control por líder** (ambición del proyecto) es una clase nueva
+  `FuenteLeader(FuenteDeComandos)`; el bucle no se toca.
+- ⚠️ Toda fuente debe producir `Comando` bien formados; el bucle se defiende de
+  basura (NaN/tipos raros) porque las fuentes futuras podrían fallar
+  (`nucleo.py:356-358`).
+
+---
+
+## ADR-002
+### Toda la seguridad de movimiento vive en el bucle, no en las fuentes
+
+**Contexto.** Si cada fuente aplicara sus propios límites, un fallo o un olvido
+en una fuente nueva (p. ej. el futuro leader) podría mover el brazo fuera de
+rango o a tirones.
+
+**Decisión.** Las cinco capas (clamp, correa, guardia de dirección,
+`max_relative_target`, paro) se aplican **solo** en `bucle_control`
+(`nucleo.py:352-388`). Las fuentes únicamente proponen *deltas*; el bucle decide
+qué es seguro ejecutar.
+
+**Consecuencias.**
+- ✅ Una fuente nueva hereda toda la seguridad automáticamente.
+- ✅ La revisión de seguridad se concentra en un solo archivo.
+- ⚠️ Los deltas que manda una fuente son *intenciones*, no órdenes finales: al
+  depurar, recuerda que el movimiento real puede ser menor (recortado por
+  correa/clamp) de lo que la fuente pidió.
+
+---
+
+## ADR-003
+### El watchdog CONGELA con torque activo; nunca corta el torque
+
+**Contexto.** En operación remota **nadie sostiene el brazo**. Si se cae la red
+del controlador, hay que hacer algo seguro. Cortar el torque dejaría el brazo
+**suelto y cayendo por gravedad** — inaceptable sin nadie al lado.
+
+**Decisión.** Si no llega mensaje del controlador en `WATCHDOG_MS` (500 ms,
+`config_ws.py:19`), o su conexión se cierra, `sondear()` devuelve deltas cero y
+vacía los controles: el brazo se **congela en su sitio con el torque puesto**.
+Cortar torque es **exclusivo del PARO explícito** (`fuente_ws.py:8-14`,
+`fuente_ws.py:156-177`).
+
+**Consecuencias.**
+- ✅ Una caída de red no tira el brazo; se queda quieto sujetándose solo.
+- ✅ El PARO sigue siendo el único que suelta, y es intencional.
+- ⚠️ Tras un congelado, los controles quedan **sueltos**: hay que re-emitir la
+  orden de movimiento (documentado en `cliente_prueba.py:154-160`). No es un bug.
+- ⚠️ Se necesitan **dos** heartbeats: el de mando (ping JSON, `HEARTBEAT_MS=100`)
+  y el de protocolo WS (`WS_HEARTBEAT_S=5`) para detectar redes muertas en
+  silencio (`config_ws.py:25-32`).
+
+---
+
+## ADR-004
+### El puerto se resuelve por serial, sin fallback a un `ttyACM` fijo
+
+**Contexto.** En Linux los `/dev/ttyACM*` se reordenan entre arranques. Peor aún:
+en este setup hay dos placas parecidas — la del follower (**12V**) y la del
+leader (**5V**). Hablarle a la placa equivocada como si fuera el follower sería
+peligroso.
+
+**Decisión.** Resolver el puerto **siempre** por el número de serie de la placa
+en `/dev/serial/by-id/` (`puerto.py:17`, serial en `config.py:14`). Si no aparece
+exactamente esa placa, **abortar con diagnóstico** — nunca caer a un `ttyACM`
+arbitrario (`puerto.py:1-7`).
+
+**Consecuencias.**
+- ✅ Imposible controlar por error la placa equivocada.
+- ✅ El error dice qué revisar (cable USB, alimentación).
+- ✅ **Portabilidad entre hosts:** como el puerto se identifica por el serial de
+  la placa (`5AAF219006`), no por una ruta fija, la migración del laptop viejo a
+  la **Jetson Orin Nano** (2026-07-21) no requirió tocar el código.
+- ⚠️ Si cambias de placa driver, hay que actualizar `SERIAL_PLACA_FOLLOWER`.
+
+---
+
+## ADR-005
+### Preflight con `scservo_sdk` antes de abrir con LeRobot
+
+**Contexto.** Un servo en estado de error (sobrevoltaje, sobretemperatura,
+sobrecarga) no debe moverse. LeRobot no expone ese chequeo de bajo nivel de forma
+conveniente al abrir.
+
+**Decisión.** Antes de que LeRobot abra el puerto, un módulo aparte
+(`preflight.py:48`) abre el puerto con el SDK Feetech de bajo nivel, hace ping a
+los 6 servos, lee su byte `err`/voltaje/temperatura, y **cierra el puerto**. Si
+algún servo tiene `err != 0` o no responde, el programa **aborta sin tocar el
+brazo**. Hay una pausa tras el preflight para que el puerto quede liberado antes
+de que LeRobot lo abra (`config.py:70-72`).
+
+**Consecuencias.**
+- ✅ No se energiza un brazo con servos en falla.
+- ✅ El diagnóstico apunta a causas concretas (12V, cables, otro proceso usando
+  el puerto).
+- ⚠️ Preflight y LeRobot **nunca** conviven sobre el puerto (uno cierra antes de
+  que el otro abra). Existe `--sin-preflight` solo por si el chequeo en sí falla.
+
+---
+
+## ADR-006
+### Servidor de dos hilos; la red nunca toca el robot
+
+**Contexto.** El control del brazo debe correr a ritmo constante (~15 Hz) y no
+puede quedar bloqueado esperando la red. asyncio es ideal para la red pero no
+para I/O serie bloqueante.
+
+**Decisión.** Un **hilo de control** corre `bucle_control` y es el único que toca
+el robot/puerto; un **hilo principal** (asyncio+aiohttp) atiende HTTP+WS y solo
+escribe/lee el buffer thread-safe de `FuenteWebSocket`
+(`servidor_ws.py:5-9`, `servidor_ws.py:742-763`).
+
+**Consecuencias.**
+- ✅ Un cliente lento o un socket medio muerto no afecta al ritmo del control.
+- ✅ El control puede seguir aunque la red tenga problemas (y el watchdog decide
+  qué hacer).
+- ⚠️ Toda comunicación entre hilos pasa por un lock; el estado de mando y el del
+  brazo se copian bajo ese lock (`fuente_ws.py:121-193`).
+
+---
+
+## ADR-007
+### La cámara está totalmente aislada del control
+
+**Contexto.** El video es útil pero **secundario**: jamás debe degradar ni
+bloquear el control del brazo. Los drivers V4L2 pueden colgarse.
+
+**Decisión.** `camara.py` corre en un **hilo daemon** que no importa nada del
+control ni comparte estado con él; toda excepción muere dentro del hilo
+(`camara.py:1-15`, `camara.py:220-226`). La detección tiene tope de tiempo
+(`camara.py:104`), los streams caídos no tocan al resto (`servidor_ws.py:227`), y
+al perder señal el buffer se **limpia** para no mostrar un frame congelado que
+parezca video en vivo (`camara.py:172-183`).
+
+**Consecuencias.**
+- ✅ Sin webcam, con webcam desconectada en caliente, o con OpenCV ausente: el
+  control funciona igual y la página muestra un placeholder.
+- ✅ Seguridad visual: nunca un fotograma viejo disfrazado de vivo.
+- ⚠️ El estado de la cámara se comunica por el broadcast de estado (canal
+  fiable), porque los navegadores no siempre disparan `error` al cortarse un
+  MJPEG (`servidor_ws.py:534-540`, `web/index.html:662-678`).
+
+---
+
+## ADR-008
+### Token obligatorio, un solo controlador, PARO de cualquiera
+
+**Contexto.** El servidor mueve un brazo real y puede exponerse a la red. Hace
+falta control de acceso, pero también que cualquiera que esté *viendo* el brazo
+pueda **detenerlo** en una emergencia.
+
+**Decisión.** `BRAZO_TOKEN` es obligatorio (sin él el servidor no arranca,
+`servidor_ws.py:634-644`). El primer cliente autenticado es el **controlador**;
+el resto, **espectadores** de solo lectura (`servidor_ws.py:290-304`). Excepción
+deliberada: el **PARO se acepta de cualquier cliente autenticado**; el rearme,
+solo del controlador (`servidor_ws.py:355-360`).
+
+**Consecuencias.**
+- ✅ Un solo operador manda; no hay órdenes en conflicto.
+- ✅ Un paro de emergencia nunca depende de "tener el control".
+- ⚠️ Si el controlador se cae, los espectadores **no** se promueven solos: hay
+  que **reconectar** para tomar el control (`servidor_ws.py:366-368`).
+
+---
+
+## ADR-009
+### Token de sesión efímero para el video; el token real nunca va en una URL
+
+**Contexto.** El video se sirve por HTTP (`GET /camara`), y una URL con el
+`BRAZO_TOKEN` real atravesaría el edge de Cloudflare y podría quedar registrada
+en logs o en el DOM.
+
+**Decisión.** Al autenticar el WebSocket, el servidor emite un **token de sesión**
+aleatorio y efímero (`secrets.token_urlsafe`, `servidor_ws.py:117-123`). El video
+se pide con `?s=<token_sesión>`; el `BRAZO_TOKEN` real jamás viaja en una URL. La
+sesión muere con la conexión WS y su stream se corta solo.
+
+**Consecuencias.**
+- ✅ El secreto maestro nunca se expone en una URL.
+- ✅ Cerrar la pestaña invalida su acceso al video automáticamente.
+- ⚠️ El respaldo de auth por `?token=` en el WS es **solo** para pruebas contra
+  `127.0.0.1`; jamás por el túnel (`README` §servidor, `servidor_ws.py:242-249`).
+
+---
+
+## ADR-010
+### Bind a `127.0.0.1` por defecto; exponer requiere `--host` explícito
+
+**Contexto.** Exponer accidentalmente el control de un brazo a toda la red es
+peligroso.
+
+**Decisión.** Por defecto el servidor escucha solo en `127.0.0.1`
+(`config_ws.py:11`). Exponer al tailnet exige pasar `--host` con una IP concreta,
+y bindear a **todas** las interfaces (`0.0.0.0`, `::`, y sus alias) está
+**bloqueado** en el parser (`servidor_ws.py:620-630`).
+
+**Consecuencias.**
+- ✅ "Seguro por defecto": hay que decidir explícitamente exponerlo.
+- ✅ El acceso público es deliberadamente vía túnel Cloudflare, no `0.0.0.0`.
+- ⚠️ Para probar desde Windows por el tailnet hay que recordar
+  `--host 100.80.150.79` (IP de la Jetson en el tailnet).
+
+---
+
+## ADR-011
+### Reintentos ante transitorios del bus half-duplex
+
+**Contexto.** El bus Feetech es half-duplex a 1 Mbaud y produce fallos
+ocasionales ("no status packet"), sobre todo al flexionar los cables moviendo el
+brazo a mano (confirmado en hardware, 2026-07-15).
+
+**Decisión.** Tolerar transitorios con reintentos: en la conexión
+(`brazo.py:51-76`, `CONEXION_INTENTOS=3`), en la lectura de posiciones
+(`nucleo.py:149-163`, `FALLOS_LECTURA_MAX=3`) y en los vitales. Solo se aborta
+tras varios fallos **consecutivos**.
+
+**Consecuencias.**
+- ✅ Una sesión no muere por un paquete perdido aislado.
+- ✅ El PARO y la salida se atienden **también** durante los fallos de lectura,
+  que es cuando más pueden hacer falta (`nucleo.py:271-288`).
+- ⚠️ Un problema real y persistente del bus sí termina abortando (correcto), pero
+  puede tardar unos ticks en manifestarse.
+
+---
+
+## ADR-012
+### Unidades normalizadas; `wrist_roll` con clamp manual por ser giro continuo
+
+**Contexto.** LeRobot puede trabajar en grados o en unidades normalizadas.
+Además, `wrist_roll` es **rotación continua** (sin topes mecánicos) y quedó
+excluido de la calibración, así que su rango observado no refleja un tope real.
+
+**Decisión.** Usar unidades normalizadas (`use_degrees=False`, `brazo.py:36`):
+articulaciones −100..100, gripper 0..100. Los límites de las demás salen del
+rango observado en V1 con margen (`config.py:82-116`); `wrist_roll` se fija **a
+mano** a (−95, 95) — casi una vuelta completa segura — en `LIMITES_MANUALES`
+(`config.py:95-100`), en la misma escala confirmada `RANGE_M100_100`.
+
+**Consecuencias.**
+- ✅ Todas las articulaciones se manejan con la misma escala y el mismo paso.
+- ✅ `wrist_roll` gira a la misma velocidad que el resto y se detiene en su clamp.
+- ⚠️ El rango V1 observado de `wrist_roll` (−0.27..0.17) **no** se usa: era solo
+  el giro de prueba, no un tope (`config.py:87-91`).
+
+---
+
+## ADR-013
+### No recalibrar: `connect(calibrate=False)`
+
+**Contexto.** Existe una calibración validada del brazo (id
+`my_awesome_follower_arm`). Recalibrar en cada arranque introduciría variación y
+riesgo innecesarios.
+
+**Decisión.** Conectar siempre con la calibración guardada,
+`connect(calibrate=False)` (`brazo.py:61`, `config.py:16-19`).
+
+**Consecuencias.**
+- ✅ Comportamiento reproducible entre sesiones.
+- ⚠️ Si se cambia físicamente el montaje o los topes, hay que recalibrar aparte
+  y (si cambian los rangos) volver a correr la V1 para actualizar `config.py`.
+
+---
+
+## ADR-014
+### Página web autocontenida, sin dependencias externas
+
+**Contexto.** El panel debe funcionar en el tailnet **sin salida a internet**, y
+ser servido por el propio servidor del brazo sin infraestructura extra.
+
+**Decisión.** Un solo `web/index.html` con HTML+CSS+JS inline, sin fuentes ni
+librerías externas (`web/index.html:7-9`), servido por
+`servidor_ws.py:139-146`. Usa Pointer Events para cubrir mouse y toque con una
+sola API.
+
+**Consecuencias.**
+- ✅ Funciona sin internet, en móvil y escritorio, sin build ni dependencias.
+- ✅ Fácil de auditar: todo el cliente está en un archivo.
+- ⚠️ Optimizaciones como WebRTC para el video quedan como trabajo futuro; hoy es
+  MJPEG (suficiente para un brazo lento, `README` §Próximo).
+
+---
+
+## ADR-015
+### Limpieza a prueba de Ctrl+C, con salida forzada si el serie se atasca
+
+**Contexto.** Un Ctrl+C a mitad de la desconexión podría dejar el torque en
+estado desconocido (parte de los motores rígidos, parte sueltos). Y un hilo de
+control atascado en I/O serie podría dejar un proceso imposible de matar.
+
+**Decisión.** Durante la limpieza se **ignora `SIGINT`** (`servidor_ws.py:770-775`,
+`v2_teleop_teclado.py:167-171`). Antes de soltar el torque en remoto, hay un
+aviso con espera fija (`PAUSA_APAGADO_S=3`). Si el hilo de control sigue atascado
+tras el `join`, se fuerza la salida con `os._exit` en vez de quedar colgado
+(`servidor_ws.py:806-809`).
+
+**Consecuencias.**
+- ✅ La secuencia de apagado no se interrumpe a medias.
+- ✅ No quedan procesos zombis por un driver serie colgado.
+- ⚠️ En remoto **hay que dejar el brazo en posición segura antes de apagar**: al
+  desconectar, el torque se corta y el brazo cae (avisado en consola).
+
+---
+
+## ADR-016
+### API de LeRobot protegida y con diagnóstico cuando no está confirmada
+
+**Contexto.** Algunas llamadas de esta instalación concreta (LeRobot 0.4.4, fork
+Seeed) están confirmadas en hardware y otras no (p. ej. `enable_torque`,
+`sync_read` de vitales). Asumir que existen podría romper en tiempo de ejecución
+en un momento delicado.
+
+**Decisión.** Envolver las llamadas no confirmadas en `try/except` que devuelven
+`(ok, detalle)` con diagnóstico útil en vez de lanzar (`brazo.py:102-207`). Los
+vitales se degradan en **dos niveles**: un error de *forma* de la API la desactiva
+para siempre; un error de *comunicación* solo se cuenta y se reintenta
+(`brazo.py:167-207`).
+
+**Consecuencias.**
+- ✅ El programa sigue funcionando (a veces degradado) en vez de caerse.
+- ✅ Los mensajes de diagnóstico facilitan iterar si la API cambia.
+- ⚠️ Si `enable_torque` falla a medias, el estado del torque se asume
+  **incierto** (lo peor) para que la salida pida sostener el brazo
+  (`brazo.py:137-147`).
+
+---
+
+## Cómo mantener este archivo
+
+Cuando tomes una decisión de diseño no obvia (o cambies una de estas), **añade o
+edita un ADR** en lugar de solo cambiar el código: escribe el contexto, la
+decisión y qué aceptas a cambio. Un ADR "reemplazado" no se borra; se marca como
+**Sustituida por ADR-NNN** para conservar el historial del *porqué*.
