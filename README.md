@@ -208,6 +208,15 @@ Video MJPEG de una webcam USB en la misma página, servido por el mismo servidor
 
 Reporta fluidez y latencia del video por el túnel (si va pesado, bajamos fps/calidad/resolución en `config_ws.py`).
 
+**Validación de la cámara — fase (b)** (con el servidor corriendo y la página abierta):
+
+1. **Selector**: cambiar de cámara desde el dropdown → el video vuelve con la nueva en ~1-2 s, **con el control del brazo activo** durante el cambio.
+2. **Espectador** (segunda pestaña/celular): ve el selector deshabilitado con la activa marcada, y se le actualiza solo cuando el controlador cambia.
+3. **Hot-plug + ↻**: conectar una webcam nueva en caliente y pulsar re-escanear → aviso «buscando cámaras…», luego «Re-escaneo: N cámara(s)», y la nueva aparece en el selector de todos (la activa se conserva).
+4. **«Ocultar video»** corta el stream (placeholder «Video oculto») y NADA lo relanza (ni cambios de cámara ni caídas/vueltas de la webcam) hasta pulsar **«Mostrar video»**.
+5. Arrancar el servidor **sin webcam**, conectarla después y re-escanear → el selector muestra «— ninguna activa —» hasta que el controlador elige una (elegirla activa el video).
+6. En el **celular**: la fila de cámara no desborda ni tapa la barra de ⛔ PARO; la tarjeta «Paso por pulso» sigue visible al fondo del scroll.
+
 ## Estructura
 
 | Archivo | Rol |

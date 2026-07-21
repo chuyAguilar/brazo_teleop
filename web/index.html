@@ -203,7 +203,7 @@
 /* Panel de teleoperación — fase (b).
    Habla el protocolo JSON de servidor_ws.py:
      -> {type:auth|ping|control|soltar_todo|paro|rearmar|paso|camara|reescanear_camaras}
-     <- {type:bienvenida|estado|camaras|error}
+     <- {type:bienvenida|estado|camaras|info|error}
 
    Reglas de seguridad del lado cliente:
    - heartbeat SOLO mientras el socket está abierto Y la pestaña visible
@@ -304,6 +304,8 @@ let camarasLista = [];        // [{indice, nombre}] de la bienvenida/difusiones
 let camaraActiva = null;      // índice activo según el servidor
 let videoOculto = false;      // preferencia LOCAL (sobrevive reconexiones de página)
 let poblandoSelector = false; // el repoblado programático no dispara "change"
+let reescaneoPedido = false;  // para reportar el resultado del re-escaneo
+let timerReescaneo = null;    // tope de espera del re-escaneo (~20 s)
 
 function ponerPlaceholder(texto) {
   clearTimeout(timerRevelar); timerRevelar = null;
@@ -385,6 +387,18 @@ function poblarSelector(lista, activa) {
     op.textContent = "sin cámaras";
     ui.selectorCamara.append(op);
   } else {
+    if (camaraActiva === null) {
+      // Hay cámaras pero NINGUNA activa (arranque sin webcam + hot-plug):
+      // sin este placeholder el navegador marcaría la primera opción como
+      // elegida — mentira — y elegirla no dispararía "change" (con una sola
+      // cámara sería imposible activarla desde la UI).
+      const ph = document.createElement("option");
+      ph.value = "";
+      ph.textContent = "— ninguna activa —";
+      ph.disabled = true;
+      ph.selected = true;
+      ui.selectorCamara.append(ph);
+    }
     for (const c of camarasLista) {
       const op = document.createElement("option");
       op.value = String(c.indice);
@@ -407,6 +421,15 @@ function alRecibirCamaras(d) {
   if (cambioLista || cambioActiva) {
     poblarSelector(listaNueva, activaNueva);
   }
+  // Si esta difusión responde a un re-escaneo nuestro: reportar el resultado
+  // (aunque la lista no haya cambiado — "escaneó y no encontró" debe verse)
+  // y re-habilitar el botón.
+  if (reescaneoPedido) {
+    reescaneoPedido = false;
+    clearTimeout(timerReescaneo); timerReescaneo = null;
+    avisar("Re-escaneo: " + listaNueva.length + " cámara(s) detectada(s).");
+    actualizarFilaCamara();
+  }
   // La difusión con activa distinta ES la confirmación del cambio de cámara:
   // reconectar el stream ya (el guard de intentarVideo respeta videoOculto).
   if (cambioActiva) intentarVideo();
@@ -424,8 +447,16 @@ ui.selectorCamara.addEventListener("change", () => {
 ui.btnReescanear.addEventListener("click", () => {
   if (rol !== "controlador") return;
   enviar({ type: "reescanear_camaras" });
-  ui.btnReescanear.disabled = true;            // anti doble-click suave
-  setTimeout(actualizarFilaCamara, 2000);      // re-habilita según el rol
+  avisar("Re-escaneo pedido — buscando cámaras…");
+  reescaneoPedido = true;
+  ui.btnReescanear.disabled = true;
+  // El botón vuelve con la difusión "camaras" (la señal real de término);
+  // el tope de 20 s cubre el peor caso del escaneo en el servidor.
+  clearTimeout(timerReescaneo);
+  timerReescaneo = setTimeout(() => {
+    reescaneoPedido = false;
+    actualizarFilaCamara();
+  }, 20000);
 });
 
 ui.btnVideoToggle.addEventListener("click", () => {
@@ -501,6 +532,7 @@ function conectar() {
     if (datos.type === "bienvenida") alRecibirBienvenida(datos);
     else if (datos.type === "estado") alRecibirEstado(datos);
     else if (datos.type === "camaras") alRecibirCamaras(datos);
+    else if (datos.type === "info") avisar("Servidor: " + String(datos.msg || ""));
     else if (datos.type === "error") {
       ultimoErrorServidor = { texto: String(datos.msg || ""), ts: Date.now() };
       avisar("Servidor: " + ultimoErrorServidor.texto);
@@ -523,6 +555,8 @@ function alCerrarse() {
   clearTimeout(timerConexion); timerConexion = null;
   sesion = null;                     // la sesión murió con el WS
   camaraEstado = null;
+  reescaneoPedido = false;
+  clearTimeout(timerReescaneo); timerReescaneo = null;
   cortarVideo();
   ponerPlaceholder(TXT_SIN_CONEXION);
   pulsados.clear();

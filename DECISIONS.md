@@ -186,9 +186,9 @@ parezca video en vivo (`camara.py:172-183`).
 - ✅ Seguridad visual: nunca un fotograma viejo disfrazado de vivo.
 - ⚠️ El estado de la cámara se comunica por el broadcast de estado (canal
   fiable), porque los navegadores no siempre disparan `error` al cortarse un
-  MJPEG (`servidor_ws.py:534-540`, `web/index.html:793-808`).
+  MJPEG (`servidor_ws.py:534-540`, `web/index.html:827-841`).
 - ✅ La UI de cámara de la fase (b) — selector, re-escaneo y toggle «ocultar
-  video» (`web/index.html:367-447`) — se montó **sin tocar el servidor**: usa
+  video» (`web/index.html:369-478`) — se montó **sin tocar el servidor**: usa
   los mensajes `camara`/`reescanear_camaras` y las difusiones `camaras` ya
   existentes; el toggle es 100 % local (guard `videoOculto` en
   `intentarVideo()`), disponible también para espectadores.

@@ -11,9 +11,10 @@
   que el operador mueve a mano y el *follower* replica) y posiblemente **varios
   brazos**. El código actual controla **solo el follower**; el leader existe
   como hardware pero todavía no tiene módulo propio. Ver §12 «Hacia dónde va».
-- **Cámara:** se documenta **lo que hay hoy** — video MJPEG en fase (a),
-  **validada en hardware (Jetson Orin Nano)**: webcam USB auto-detectada,
-  video fluido y control simultáneo del brazo confirmados.
+- **Cámara:** fase (a) — video MJPEG — **validada en hardware (Jetson Orin
+  Nano)**: webcam USB auto-detectada, video fluido y control simultáneo
+  confirmados. Fase (b) — selector, re-escaneo y toggle «ocultar video» en la
+  página — **entregada, pendiente de primera prueba en la Jetson**.
 - **Audiencia:** el autor del proyecto, para depurar y modificar con confianza.
   Por eso el nivel de detalle es alto y nada se da por sabido.
 
@@ -193,7 +194,7 @@ núcleo (`config_ws.py:1-5`).
 |---|---|---|
 | `config_ws.py` | Constantes **solo** de red/cámara | `WATCHDOG_MS` (`:19`), `HEARTBEAT_MS` (`:25`), `WS_HEARTBEAT_S` (`:32`), `CAMARA_*` (`:60-69`) |
 | `camara.py` | Captura de webcam en hilo aislado (detección, buffer JPEG, reintentos) | `HiloCamara` (`:128`), `detectar_camaras()` (`:64`) |
-| `web/index.html` | Panel de teleoperación autocontenido (HTML+CSS+JS, sin dependencias); incluye la fila de cámara de la fase (b): selector, re-escaneo y toggle «ocultar video» | protocolo JSON (`:204-206`), fila de cámara (HTML `:174-183`, JS `:367-447`) |
+| `web/index.html` | Panel de teleoperación autocontenido (HTML+CSS+JS, sin dependencias); incluye la fila de cámara de la fase (b): selector, re-escaneo y toggle «ocultar video» | protocolo JSON (`:204-206`), fila de cámara (HTML `:174-181`, JS `:369-478`) |
 
 ---
 
@@ -396,8 +397,8 @@ Detalles anclados al código:
   (`servidor_ws.py:341`), con validación de tipos para que `{"dir":true}` o
   `{"active":"false"}` no muevan el brazo al revés (`servidor_ws.py:377-386`).
 - Publicación de estado ~10 Hz: `publicar_estado()` (`servidor_ws.py:526`).
-- Lado navegador: envío de control en `presionar()` (`web/index.html:677`) y
-  recepción de estado en `alRecibirEstado()` (`web/index.html:749`).
+- Lado navegador: envío de control en `presionar()` (`web/index.html:711`) y
+  recepción de estado en `alRecibirEstado()` (`web/index.html:783`).
 
 ### Camino del video (carril aparte, nunca cruza el control)
 
@@ -512,9 +513,10 @@ actual ya deja preparados los puntos de entrada:
   `config.py` por brazo (varios seriales/ids) e instanciar un `bucle_control`
   por brazo, o extender el bucle a múltiples brazos. La segregación actual de
   constantes ayuda: el hardware ya está aislado en `config.py`.
-- **Cámara** → la fase (b) está ENTREGADA: selector, re-escaneo y toggle
-  «ocultar video» en la página (`web/index.html:367-447`), sobre los mensajes
-  WS `camara`/`reescanear_camaras` de la fase (a) — el servidor no cambió.
+- **Cámara** → la fase (b) está ENTREGADA (pendiente de primera prueba en la
+  Jetson): selector, re-escaneo y toggle «ocultar video» en la página
+  (`web/index.html:369-478`), sobre los mensajes WS
+  `camara`/`reescanear_camaras` de la fase (a) — el servidor no cambió.
   Queda WebRTC como optimización futura de latencia (README §Próximo).
 
 ---
