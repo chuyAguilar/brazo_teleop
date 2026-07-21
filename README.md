@@ -17,18 +17,18 @@ Control del brazo follower, construido por capas validadas:
 
 ## Requisitos
 
-- Laptop Linux con el entorno ya instalado (ver `Guia_Instalacion_LeRobot_SO-ARM.md`): conda env `lerobot` (LeRobot 0.4.4, fork Seeed), usuario en grupo `dialout`.
+- Jetson Orin Nano (host `yahboom`, usuario `jetson`) con el entorno instalado: conda env `lerobot` (LeRobot 0.4.4, fork Seeed), usuario en grupo `dialout`. (La guía original del laptop, `Guia_Instalacion_LeRobot_SO-ARM.md`, sigue siendo la referencia del setup.)
 - Brazo follower conectado por USB (placa con serial `5AAF219006`) y alimentado a **12V**.
 - La calibración existente con id `my_awesome_follower_arm` (no se recalibra: `connect(calibrate=False)`).
 
-## Copiar a la laptop (desde la PC Windows)
+## Copiar a la Jetson (desde la PC Windows)
 
 Desde PowerShell (NO desde la sesión SSH), en la carpeta que contiene `brazo_teleop`. **Borra primero la copia del Linux**: la carpeta `.git` que viaja con el proyecto tiene archivos de solo lectura y hace fallar la segunda copia con `Permission denied` (además, así los archivos renombrados/eliminados no dejan copias viejas):
 
 ```powershell
 cd "C:\Users\aguil\Claude\Projects\Brazos robot"
-ssh chuy@100.72.226.69 "rm -rf ~/brazo_teleop"
-scp -r brazo_teleop chuy@100.72.226.69:~/
+ssh jetson@100.80.150.79 "rm -rf ~/brazo_teleop"
+scp -r brazo_teleop jetson@100.80.150.79:~/
 ```
 
 (Los dos comandos, en ese orden, en cada iteración.)
@@ -114,14 +114,14 @@ conda activate lerobot
 pip install aiohttp
 ```
 
-### Arrancar el servidor (laptop Linux)
+### Arrancar el servidor (en la Jetson)
 
 ```bash
 conda activate lerobot
 cd ~/brazo_teleop
 export BRAZO_TOKEN='un-token-largo-y-unico'   # OBLIGATORIO: sin token no arranca
 python servidor_ws.py                          # escucha solo en 127.0.0.1
-python servidor_ws.py --host 100.72.226.69     # expone al tailnet (para probar desde Windows)
+python servidor_ws.py --host 100.80.150.79     # expone al tailnet (para probar desde Windows)
 ```
 
 **Seguridad remota:** en remoto NADIE sostiene el brazo. Déjalo en **posición segura** (bajo/plegado) antes de operar y antes de apagar el servidor — al apagar (Ctrl+C) el torque se corta tras un aviso de 3 s y el brazo cae. El **watchdog** congela el brazo (deltas cero, torque activo sosteniendo; el objetivo pendiente se repliega a la posición real) si el controlador deja de mandar mensajes por más de 500 ms o su conexión se cierra; **nunca** corta torque — eso es solo del PARO explícito. Además, el servidor manda PING de protocolo cada 5 s: si la red de un cliente muere en silencio (wifi caído, laptop suspendido), su conexión se libera en segundos.
@@ -132,7 +132,7 @@ Opciones del servidor:
 
 | Opción | Efecto |
 |---|---|
-| `--host IP` | Interfaz donde escuchar (por defecto `127.0.0.1`; `100.72.226.69` para el tailnet). Bindear a todas las interfaces está bloqueado |
+| `--host IP` | Interfaz donde escuchar (por defecto `127.0.0.1`; `100.80.150.79` para el tailnet). Bindear a todas las interfaces está bloqueado |
 | `--puerto N` | Puerto (por defecto 8765) |
 | `--paso N` | Paso inicial 0.25–2.0 (recomendado `--paso 0.25` en la primera sesión por red) |
 | `--hz N` | Frecuencia del bucle de control (5–30, por defecto 15) |
@@ -143,11 +143,11 @@ Opciones del servidor:
 
 ### Cliente de prueba (fase a)
 
-Desde el propio laptop u otra máquina del tailnet (necesita `aiohttp` y los `.py` del proyecto):
+Desde la propia Jetson u otra máquina del tailnet (necesita `aiohttp` y los `.py` del proyecto):
 
 ```bash
 python cliente_prueba.py --token 'el-token'                                # localhost
-python cliente_prueba.py --url ws://100.72.226.69:8765/ws --token 'el-token'
+python cliente_prueba.py --url ws://100.80.150.79:8765/ws --token 'el-token'
 ```
 
 Comandos: `m <motor|1-6> <+|->` (mantener), `s` (soltar todo), `mover <motor> <+|-> <seg>` (el `paro` sigue disponible durante el movimiento), `paro`, `rearmar`, `paso <v>`, `salir` — y los dos de la **prueba del watchdog**: `congelar` (pausa el heartbeat con el socket abierto → el brazo debe congelarse en <1 s) y `matar` (mata el proceso de golpe → el servidor suelta los controles al detectar el cierre). `Ctrl+C` en el cliente también detiene el brazo (el cierre del WS congela). **Tras un congelado del watchdog los controles quedan SUELTOS por seguridad**: `latir` reanuda el heartbeat, y hay que re-emitir `m ...` para volver a mover — no es un bug.
@@ -163,7 +163,7 @@ Comandos: `m <motor|1-6> <+|->` (mantener), `s` (soltar todo), `mover <motor> <+
 
 ### Página web — fase (b)
 
-Con el servidor corriendo, abre **`http://<IP-del-servidor>:8765/`** en cualquier navegador (desde Windows por el tailnet: `http://100.72.226.69:8765/`, con el servidor arrancado con `--host 100.72.226.69`). Es una sola página autocontenida ([web/index.html](web/index.html)), sin dependencias externas; funciona con mouse y con toque (móvil).
+Con el servidor corriendo, abre **`http://<IP-del-servidor>:8765/`** en cualquier navegador (desde Windows por el tailnet: `http://100.80.150.79:8765/`, con el servidor arrancado con `--host 100.80.150.79`). Es una sola página autocontenida ([web/index.html](web/index.html)), sin dependencias externas; funciona con mouse y con toque (móvil).
 
 - **Token + Conectar**, con indicador de color: gris = sin conectar, verde = conectado (dice si CONTROLAS o eres espectador), rojo = desconectado.
 - **Mantener pulsado** `+`/`−` mueve la articulación; al soltar (o al salir el puntero del botón, perder el foco la pestaña, u ocultarse) se detiene. Barra + número muestran la posición en vivo.
@@ -173,9 +173,9 @@ Con el servidor corriendo, abre **`http://<IP-del-servidor>:8765/`** en cualquie
 - Como **espectador** (ya hay controlador): controles deshabilitados con aviso; ves las posiciones en vivo y puedes dar PARO.
 - Si los datos del servidor dejan de llegar >1,5 s, la página **suelta los controles y bloquea el movimiento** (banner ámbar): nunca se pilota a ciegas con las posiciones congeladas.
 
-**Secuencia de validación de la fase (b)** (servidor con `--paso 0.25 --host 100.72.226.69`; brazo en posición baja/plegada):
+**Secuencia de validación de la fase (b)** (servidor con `--paso 0.25 --host 100.80.150.79`; brazo en posición baja/plegada):
 
-1. Abrir `http://100.72.226.69:8765/` desde Windows, conectar con el token → indicador verde «CONTROLAS el brazo».
+1. Abrir `http://100.80.150.79:8765/` desde Windows, conectar con el token → indicador verde «CONTROLAS el brazo».
 2. Mantener/soltar cada articulación (`+`/`−`): se mueve mientras pulsas y se congela al soltar; la barra y el número siguen la posición.
 3. **⛔ PARO** (recuerda: el brazo cae) → banner rojo; **Rearmar** → recupera sin salto y sin ningún movimiento espontáneo.
 4. Abrir una **segunda pestaña**, conectar → espectador: no puede mover, ve posiciones, y su **PARO sí corta** (rearma desde la primera pestaña).
@@ -192,7 +192,7 @@ Video MJPEG de una webcam USB en la misma página, servido por el mismo servidor
 - **Captura en hilo dedicado** (OpenCV, ya instalado con LeRobot): buffer de último frame con lock; 640×480 @ 15 fps, JPEG 70 (ajustable en `config_ws.py`); si la cámara falla, reintento suave cada 3 s.
 - **`GET /camara`**: stream MJPEG (máx. 3 simultáneos). **`GET /camaras`**: lista detectada. Ambos requieren el **token de sesión** (`?s=...`) que el servidor emite al autenticar el WS — el `BRAZO_TOKEN` real jamás va en una URL. La sesión muere con la conexión y su stream se corta solo.
 - Mensajes WS (solo controlador): `{"type":"camara","indice":N}` cambia de cámara sin reiniciar; `{"type":"reescanear_camaras"}` re-escanea si conectas una después.
-- La webcam va **conectada directo al laptop** (no por hub, igual que los brazos).
+- La webcam va **conectada directo a la Jetson** (no por hub, igual que los brazos).
 
 **Validación de la cámara — paso 4, fase (a)** (webcam USB conectada directo):
 
