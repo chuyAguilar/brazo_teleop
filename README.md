@@ -6,7 +6,8 @@ Control del brazo follower, construido por capas validadas:
 - **V2: control por teclado — VALIDADA en hardware (2026-07-15)**, incluida la escala de `wrist_roll`. Su bucle (`nucleo.py`) es el núcleo que reutilizan las capas siguientes.
 - **Servidor WebSocket — fase (a): VALIDADA en hardware (2026-07-17)**, watchdog incluido.
 - **Página web — fase (b): VALIDADA en hardware**, en producción por el **túnel Cloudflare (paso 5, validado: se controla desde el celular con datos móviles)**.
-- **Cámara (paso 4) — fase (a), esta entrega: pendiente de validación en hardware.** Video MJPEG de la webcam en la misma página; sigue «Validación de la cámara» en su sección.
+- **Cámara (paso 4) — fase (a): VALIDADA en hardware (Jetson).** Video MJPEG de la webcam en la misma página, auto-detección y control simultáneo confirmados.
+- **Cámara — fase (b), esta entrega: pendiente de primera prueba en la Jetson.** Selector de cámara, re-escaneo y toggle «ocultar video» en la página (solo cambia `web/index.html`; el servidor no se tocó).
 
 ## ⚠️ SEGURIDAD — leer antes de conectar nada
 
@@ -192,6 +193,7 @@ Video MJPEG de una webcam USB en la misma página, servido por el mismo servidor
 - **Captura en hilo dedicado** (OpenCV, ya instalado con LeRobot): buffer de último frame con lock; 640×480 @ 15 fps, JPEG 70 (ajustable en `config_ws.py`); si la cámara falla, reintento suave cada 3 s.
 - **`GET /camara`**: stream MJPEG (máx. 3 simultáneos). **`GET /camaras`**: lista detectada. Ambos requieren el **token de sesión** (`?s=...`) que el servidor emite al autenticar el WS — el `BRAZO_TOKEN` real jamás va en una URL. La sesión muere con la conexión y su stream se corta solo.
 - Mensajes WS (solo controlador): `{"type":"camara","indice":N}` cambia de cámara sin reiniciar; `{"type":"reescanear_camaras"}` re-escanea si conectas una después.
+- **Fase (b) — controles en la página** (bajo el video): **selector de cámara** (índice + nombre; el controlador cambia y el stream reconecta solo en ~1-2 s; los espectadores lo ven deshabilitado con la activa marcada y sincronizada), botón **↻ re-escanear** (solo controlador; la webcam recién conectada aparece en el selector de todos) y **«Ocultar video»** (local, para cualquier rol: corta el stream y ahorra datos móviles; «Mostrar video» lo restaura; nada puede relanzar un video oculto).
 - La webcam va **conectada directo a la Jetson** (no por hub, igual que los brazos).
 
 **Validación de la cámara — paso 4, fase (a)** (webcam USB conectada directo):
@@ -228,5 +230,4 @@ Reporta fluidez y latencia del video por el túnel (si va pesado, bajamos fps/ca
 
 ## Próximo
 
-- **Cámara — fase (b):** selector de cámara y botón de re-escaneo EN LA PÁGINA (hoy existen solo como mensajes WS `camara`/`reescanear_camaras`), placeholder por estados y toggle «ocultar video» para ahorrar datos móviles.
 - **Futuro:** WebRTC como optimización de latencia del video (MJPEG basta para un brazo lento).

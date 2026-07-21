@@ -95,6 +95,16 @@
                       align-items:center; justify-content:center;
                       color:var(--tenue); font-size:.9rem; text-align:center;
                       padding:12px }
+  .fila-camara{ display:flex; gap:8px; margin-top:8px; align-items:stretch }
+  #selector-camara{
+    flex:1; min-width:0; background:var(--panel2); color:var(--texto);
+    border:1px solid var(--borde); border-radius:8px; padding:8px 10px;
+    font:inherit;
+  }
+  #selector-camara:disabled{ opacity:.5 }
+  #btn-reescanear{ padding:8px 14px; flex:none }
+  #btn-video-toggle{ padding:8px 12px; flex:none; white-space:nowrap;
+                     font-size:.85rem }
 
   .fila-paso{ display:flex; align-items:center; gap:12px }
   .fila-paso label{ font-size:.9rem; color:var(--tenue); white-space:nowrap }
@@ -161,6 +171,14 @@
     <img id="video" alt="Video en vivo del brazo" hidden>
     <div id="video-placeholder">📷 Cámara no disponible — el control sigue funcionando.</div>
   </div>
+  <div class="fila-camara">
+    <select id="selector-camara" disabled
+            title="Cámara activa (solo el controlador puede cambiarla)"></select>
+    <button id="btn-reescanear" disabled
+            title="Buscar cámaras conectadas después de arrancar">↻</button>
+    <button id="btn-video-toggle" disabled
+            title="Cortar el stream para ahorrar datos (no afecta al control)">Ocultar video</button>
+  </div>
 </section>
 
 <section id="articulaciones" class="tarjeta" hidden></section>
@@ -184,8 +202,8 @@
 "use strict";
 /* Panel de teleoperación — fase (b).
    Habla el protocolo JSON de servidor_ws.py:
-     -> {type:auth|ping|control|soltar_todo|paro|rearmar|paso}
-     <- {type:bienvenida|estado|error}
+     -> {type:auth|ping|control|soltar_todo|paro|rearmar|paso|camara|reescanear_camaras}
+     <- {type:bienvenida|estado|camaras|error}
 
    Reglas de seguridad del lado cliente:
    - heartbeat SOLO mientras el socket está abierto Y la pestaña visible
@@ -221,6 +239,8 @@ const ui = {
   mensaje: $("mensaje"), btnParo: $("btn-paro"), btnRearmar: $("btn-rearmar"),
   tarjetaVideo: $("tarjeta-video"), video: $("video"),
   videoPlaceholder: $("video-placeholder"),
+  selectorCamara: $("selector-camara"), btnReescanear: $("btn-reescanear"),
+  btnVideoToggle: $("btn-video-toggle"),
 };
 
 let ws = null;
@@ -276,9 +296,14 @@ const TXT_SIN_CAMARA = "📷 Cámara no disponible — el control sigue funciona
 const TXT_SIN_CONEXION = "Sin conexión.";
 const TXT_STREAM = "📷 No se pudo abrir el video (¿límite de espectadores de " +
                    "video?) — reintentando…";
+const TXT_OCULTO = "🚫 Video oculto (ahorro de datos) — pulsa «Mostrar video».";
 let camaraEstado = null;      // último campo "camara" del mensaje estado
 let timerRevelar = null;
 let errorVideoReciente = false;
+let camarasLista = [];        // [{indice, nombre}] de la bienvenida/difusiones
+let camaraActiva = null;      // índice activo según el servidor
+let videoOculto = false;      // preferencia LOCAL (sobrevive reconexiones de página)
+let poblandoSelector = false; // el repoblado programático no dispara "change"
 
 function ponerPlaceholder(texto) {
   clearTimeout(timerRevelar); timerRevelar = null;
@@ -301,7 +326,10 @@ function mostrarVideo() {
 }
 
 function intentarVideo() {
-  if (!ws || !sesion) return;
+  // videoOculto es el guard ÚNICO contra relanzamientos: ni el retry de
+  // error, ni el estado de cámara, ni las difusiones pueden revivir un
+  // video que el usuario ocultó para ahorrar datos.
+  if (!ws || !sesion || videoOculto) return;
   clearTimeout(timerVideo); timerVideo = null;
   contadorVideo++;
   errorVideoReciente = false;
@@ -323,13 +351,98 @@ ui.video.addEventListener("error", () => {
   errorVideoReciente = true;
   cortarVideo();
   if (!ws || !sesion) { ponerPlaceholder(TXT_SIN_CONEXION); return; }
+  if (videoOculto) { ponerPlaceholder(TXT_OCULTO); return; }
   if (camaraEstado === "activa") {
-    // la cámara está bien: el fallo es del stream (p. ej. cupo lleno)
+    // La cámara está bien: el fallo es del stream (cupo lleno, o la ventana
+    // de reapertura al cambiar de cámara). Reintento corto: que un cambio
+    // de cámara no deje el video en negro 5 s.
     ponerPlaceholder(TXT_STREAM);
-    timerVideo = setTimeout(intentarVideo, 5000);
+    timerVideo = setTimeout(intentarVideo, 2000);
   } else {
     // sin cámara: el campo "camara" del estado avisará cuándo reintentar
     ponerPlaceholder(TXT_SIN_CAMARA);
+  }
+});
+
+/* ---------- fila de cámara: selector, re-escaneo y toggle (fase b) ---------- */
+
+function actualizarFilaCamara() {
+  const esControlador = rol === "controlador";
+  // Espectador: ve el selector con la activa marcada, pero deshabilitado.
+  ui.selectorCamara.disabled = !(esControlador && camarasLista.length > 0);
+  ui.btnReescanear.disabled = !esControlador;
+  ui.btnVideoToggle.disabled = !ws;   // el toggle es LOCAL: vale para cualquier rol
+}
+
+function poblarSelector(lista, activa) {
+  camarasLista = Array.isArray(lista) ? lista : [];
+  camaraActiva = (typeof activa === "number") ? activa : null;
+  poblandoSelector = true;
+  ui.selectorCamara.textContent = "";
+  if (!camarasLista.length) {
+    const op = document.createElement("option");
+    op.value = "";
+    op.textContent = "sin cámaras";
+    ui.selectorCamara.append(op);
+  } else {
+    for (const c of camarasLista) {
+      const op = document.createElement("option");
+      op.value = String(c.indice);
+      op.textContent = c.indice + " — " + (c.nombre || ("Cámara " + c.indice));
+      ui.selectorCamara.append(op);
+    }
+    if (camaraActiva !== null) ui.selectorCamara.value = String(camaraActiva);
+  }
+  poblandoSelector = false;
+  actualizarFilaCamara();
+}
+
+function alRecibirCamaras(d) {
+  // Repoblar SOLO si algo cambió: no pisar un dropdown que el usuario
+  // pueda tener abierto con difusiones idénticas.
+  const listaNueva = Array.isArray(d.camaras) ? d.camaras : [];
+  const activaNueva = (typeof d.activa === "number") ? d.activa : null;
+  const cambioLista = JSON.stringify(listaNueva) !== JSON.stringify(camarasLista);
+  const cambioActiva = activaNueva !== camaraActiva;
+  if (cambioLista || cambioActiva) {
+    poblarSelector(listaNueva, activaNueva);
+  }
+  // La difusión con activa distinta ES la confirmación del cambio de cámara:
+  // reconectar el stream ya (el guard de intentarVideo respeta videoOculto).
+  if (cambioActiva) intentarVideo();
+}
+
+ui.selectorCamara.addEventListener("change", () => {
+  if (poblandoSelector || rol !== "controlador") return;
+  const indice = parseInt(ui.selectorCamara.value, 10);
+  if (Number.isInteger(indice)) enviar({ type: "camara", indice: indice });
+  // No se recarga el stream aquí: se espera la difusión "camaras" del
+  // servidor (la confirmación); si el cambio falla, el selector se
+  // re-sincroniza con la próxima difusión/bienvenida.
+});
+
+ui.btnReescanear.addEventListener("click", () => {
+  if (rol !== "controlador") return;
+  enviar({ type: "reescanear_camaras" });
+  ui.btnReescanear.disabled = true;            // anti doble-click suave
+  setTimeout(actualizarFilaCamara, 2000);      // re-habilita según el rol
+});
+
+ui.btnVideoToggle.addEventListener("click", () => {
+  videoOculto = !videoOculto;
+  ui.btnVideoToggle.textContent = videoOculto ? "Mostrar video" : "Ocultar video";
+  if (videoOculto) {
+    cortarVideo();
+    ponerPlaceholder(TXT_OCULTO);
+  } else if (ws && sesion) {
+    if (camaraEstado === null || camaraEstado === "activa") {
+      ponerPlaceholder(TXT_SIN_CAMARA);  // hasta el primer frame
+      intentarVideo();
+    } else {
+      // cámara caída: el estado difundido relanzará cuando vuelva a "activa"
+      ponerPlaceholder("📷 Cámara no disponible (" + camaraEstado +
+                       ") — el control sigue funcionando.");
+    }
   }
 });
 
@@ -387,6 +500,7 @@ function conectar() {
     try { datos = JSON.parse(ev.data); } catch (e) { return; }
     if (datos.type === "bienvenida") alRecibirBienvenida(datos);
     else if (datos.type === "estado") alRecibirEstado(datos);
+    else if (datos.type === "camaras") alRecibirCamaras(datos);
     else if (datos.type === "error") {
       ultimoErrorServidor = { texto: String(datos.msg || ""), ts: Date.now() };
       avisar("Servidor: " + ultimoErrorServidor.texto);
@@ -413,6 +527,7 @@ function alCerrarse() {
   ponerPlaceholder(TXT_SIN_CONEXION);
   pulsados.clear();
   ws = null; rol = null;
+  actualizarFilaCamara();            // con rol/ws ya nulos: fila deshabilitada
   paroActivo = false; primerEstado = false; datosViejos = false;
   ajustandoPaso = false;
   ponerConexion(desconexionPedida ? "" : "rojo",
@@ -462,8 +577,15 @@ function alRecibirBienvenida(b) {
   sesion = typeof b.sesion === "string" ? b.sesion : null;
   camaraEstado = null;
   ui.tarjetaVideo.hidden = false;
-  ponerPlaceholder(TXT_SIN_CAMARA);
-  if (sesion) intentarVideo();
+  poblarSelector(b.camaras || [],
+                 (typeof b.camara_activa === "number") ? b.camara_activa : null);
+  ui.btnVideoToggle.textContent = videoOculto ? "Mostrar video" : "Ocultar video";
+  if (videoOculto) {
+    ponerPlaceholder(TXT_OCULTO);        // la preferencia local se respeta
+  } else {
+    ponerPlaceholder(TXT_SIN_CAMARA);
+    if (sesion) intentarVideo();
+  }
 
   // Cadencia real del heartbeat: la que anuncia el servidor, acotada para
   // conservar margen frente a su watchdog (>=5 pings por ventana).
@@ -671,7 +793,9 @@ function alRecibirEstado(e) {
   if ("camara" in e) {
     const camaraAntes = camaraEstado;
     camaraEstado = e.camara;
-    if (camaraEstado !== "activa") {
+    if (videoOculto) {
+      // solo registrar el estado: la UI se queda en "video oculto"
+    } else if (camaraEstado !== "activa") {
       if (ui.video.getAttribute("src") || camaraAntes === "activa") {
         cortarVideo();
         ponerPlaceholder(camaraEstado

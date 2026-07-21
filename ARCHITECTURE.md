@@ -193,7 +193,7 @@ núcleo (`config_ws.py:1-5`).
 |---|---|---|
 | `config_ws.py` | Constantes **solo** de red/cámara | `WATCHDOG_MS` (`:19`), `HEARTBEAT_MS` (`:25`), `WS_HEARTBEAT_S` (`:32`), `CAMARA_*` (`:60-69`) |
 | `camara.py` | Captura de webcam en hilo aislado (detección, buffer JPEG, reintentos) | `HiloCamara` (`:128`), `detectar_camaras()` (`:64`) |
-| `web/index.html` | Panel de teleoperación autocontenido (HTML+CSS+JS, sin dependencias) | protocolo JSON (`:179-196`) |
+| `web/index.html` | Panel de teleoperación autocontenido (HTML+CSS+JS, sin dependencias); incluye la fila de cámara de la fase (b): selector, re-escaneo y toggle «ocultar video» | protocolo JSON (`:204-206`), fila de cámara (HTML `:174-183`, JS `:367-447`) |
 
 ---
 
@@ -396,15 +396,15 @@ Detalles anclados al código:
   (`servidor_ws.py:341`), con validación de tipos para que `{"dir":true}` o
   `{"active":"false"}` no muevan el brazo al revés (`servidor_ws.py:377-386`).
 - Publicación de estado ~10 Hz: `publicar_estado()` (`servidor_ws.py:526`).
-- Lado navegador: envío de control en `presionar()` (`web/index.html:549`) y
-  recepción de estado en `alRecibirEstado()` (`web/index.html:621`).
+- Lado navegador: envío de control en `presionar()` (`web/index.html:677`) y
+  recepción de estado en `alRecibirEstado()` (`web/index.html:749`).
 
 ### Camino del video (carril aparte, nunca cruza el control)
 
 ```
 webcam USB → HiloCamara.read() → cv2.imencode(JPEG) → buffer con lock            [camara.py:228]
   → GET /camara?s=<token_sesión> → stream MJPEG (multipart/x-mixed-replace)       [servidor_ws.py:163]
-  → <img id="video"> en la página                                                 [web/index.html:297]
+  → <img id="video"> en la página                                                 [web/index.html:171]
 ```
 
 Seguridad visual: si la cámara pierde señal, el hilo **limpia el buffer**
@@ -512,10 +512,10 @@ actual ya deja preparados los puntos de entrada:
   `config.py` por brazo (varios seriales/ids) e instanciar un `bucle_control`
   por brazo, o extender el bucle a múltiples brazos. La segregación actual de
   constantes ayuda: el hardware ya está aislado en `config.py`.
-- **Cámara fase (b)** → selector y re-escaneo *en la página* (hoy existen solo
-  como mensajes WS `camara`/`reescanear_camaras`), placeholder por estados y
-  toggle para ahorrar datos móviles (README §Próximo). WebRTC como optimización
-  futura de latencia.
+- **Cámara** → la fase (b) está ENTREGADA: selector, re-escaneo y toggle
+  «ocultar video» en la página (`web/index.html:367-447`), sobre los mensajes
+  WS `camara`/`reescanear_camaras` de la fase (a) — el servidor no cambió.
+  Queda WebRTC como optimización futura de latencia (README §Próximo).
 
 ---
 
