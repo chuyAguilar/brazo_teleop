@@ -31,6 +31,7 @@
 | [ADR-016](#adr-016) | API de LeRobot protegida y con diagnóstico cuando no está confirmada |
 | [ADR-017](#adr-017) | El láser lo gobierna un ESP32 fail-safe con watchdog propio, no un GPIO de la Jetson |
 | [ADR-018](#adr-018) | Serial del ESP32 en hilo daemon aislado; el estado deseado ES el heartbeat |
+| [ADR-019](#adr-019) | La DECISIÓN del láser vive en `bucle_control` (AND con el paro), reafirmada en cada tick |
 
 ---
 
@@ -44,7 +45,7 @@ multiplicado los errores.
 
 **Decisión.** Definir una interfaz `FuenteDeComandos` con un único método
 `sondear(estado) -> Comando`, y que `bucle_control` dependa solo de esa interfaz,
-nunca de una fuente concreta (`nucleo.py:46-73`, `nucleo.py:202`).
+nunca de una fuente concreta (`nucleo.py:46-77`, `nucleo.py:206`).
 
 **Consecuencias.**
 - ✅ Teclado (`teclado.py:176`) y red (`fuente_ws.py:29`) comparten el mismo
@@ -53,7 +54,7 @@ nunca de una fuente concreta (`nucleo.py:46-73`, `nucleo.py:202`).
   `FuenteLeader(FuenteDeComandos)`; el bucle no se toca.
 - ⚠️ Toda fuente debe producir `Comando` bien formados; el bucle se defiende de
   basura (NaN/tipos raros) porque las fuentes futuras podrían fallar
-  (`nucleo.py:356-358`).
+  (`nucleo.py:393-395`).
 
 ---
 
@@ -66,7 +67,7 @@ rango o a tirones.
 
 **Decisión.** Las cinco capas (clamp, correa, guardia de dirección,
 `max_relative_target`, paro) se aplican **solo** en `bucle_control`
-(`nucleo.py:352-388`). Las fuentes únicamente proponen *deltas*; el bucle decide
+(`nucleo.py:388-424`). Las fuentes únicamente proponen *deltas*; el bucle decide
 qué es seguro ejecutar.
 
 **Consecuencias.**
@@ -266,13 +267,13 @@ brazo a mano (confirmado en hardware, 2026-07-15).
 
 **Decisión.** Tolerar transitorios con reintentos: en la conexión
 (`brazo.py:51-76`, `CONEXION_INTENTOS=3`), en la lectura de posiciones
-(`nucleo.py:149-163`, `FALLOS_LECTURA_MAX=3`) y en los vitales. Solo se aborta
+(`nucleo.py:153-167`, `FALLOS_LECTURA_MAX=3`) y en los vitales. Solo se aborta
 tras varios fallos **consecutivos**.
 
 **Consecuencias.**
 - ✅ Una sesión no muere por un paquete perdido aislado.
 - ✅ El PARO y la salida se atienden **también** durante los fallos de lectura,
-  que es cuando más pueden hacer falta (`nucleo.py:271-288`).
+  que es cuando más pueden hacer falta (`nucleo.py:299-320`).
 - ⚠️ Un problema real y persistente del bus sí termina abortando (correcto), pero
   puede tardar unos ticks en manifestarse.
 
@@ -448,6 +449,44 @@ el watchdog del ESP32 apaga.
   (`esp32_hub.py:_procesar_linea`).
 - ⚠️ El decisor debe llamar `set_laser(True)` en CADA tick mientras quiera el
   láser encendido; "mandar una vez y olvidarse" produce apagado a los 2 s.
+
+---
+
+## ADR-019
+### La DECISIÓN del láser vive en `bucle_control` (AND con el paro), reafirmada en cada tick
+
+**Contexto.** El láser debe apagarse con el PARO, con el hombre-muerto y con
+cualquier desconexión — las mismas garantías que el movimiento. Si la
+decisión viviera en la fuente o en el servidor, cada fuente nueva tendría que
+reimplementar la regla del paro (y podría olvidarla).
+
+**Decisión.** `Comando.laser` es una **intención sostenida por tick** (no un
+evento on/off): la fuente lo pone en `True` en cada `sondear()` mientras el
+operador mantenga la orden — mismo modelo hombre-muerto que los deltas. La
+decisión final es del núcleo: `bucle_control(hub=...)` llama
+`hub.set_laser(bool(cmd.laser) and not paro)` en **CADA tick,
+incondicionalmente** (`nucleo.py:comandar_laser`) — no "al cambiar de
+estado", porque la intención caduca en el hub (`ESP32_DESEO_FRESCURA_S`) y a
+los 2 s el láser se apagaría solo en pleno uso. El `paro` usado es el estado
+FINAL del tick (después de `atender_paro` y del rearme). La reafirmación
+ocurre **también en la rama de fallos de lectura del bus**: el láser es un
+dispositivo aparte — un bus caído no lo apaga, pero un PARO llegado durante
+el fallo sí, en ese mismo tick. En `cmd.salir` se manda `set_laser(False)`
+explícito antes de retornar (el apagado ordenado del hilo —
+`detener()+join()` — es de quien creó el hub, paso 4). Con `hub=None`
+(default) el comportamiento es idéntico al previo: V1/V2/teclado intactos.
+
+**Consecuencias.**
+- ✅ Paro ⇒ láser OFF en el mismo tick, pida lo que pida la fuente.
+- ✅ Fuente muerta/colgada ⇒ deja de reafirmar ⇒ OFF a los 2 s (TTL del hub)
+  aunque el núcleo siga corriendo y reafirmando el último deseo `False`.
+- ✅ Núcleo muerto/colgado ⇒ nadie reafirma ⇒ OFF a los 2 s (TTL) o ~1 s
+  (watchdog del ESP32 si el hub también murió). Defensa en profundidad.
+- ⚠️ Toda fuente futura con láser debe mandarlo SOSTENIDO (True cada tick);
+  un "toggle" de un solo tick produce un parpadeo, no un encendido.
+- ⚠️ Tras un rearme, el núcleo obedece `cmd.laser` de inmediato: es la
+  FUENTE quien debe limpiar su intención con el paro/watchdog (paso 3),
+  para que el láser no reviva con el rearme sin orden fresca del operador.
 
 ---
 

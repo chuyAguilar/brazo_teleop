@@ -188,7 +188,7 @@ class FuenteGuion(FuenteDeComandos):
         return "paso guion"
 
 
-def correr_bucle(pasos, prepara=None, hz=50.0):
+def correr_bucle(pasos, prepara=None, hz=50.0, hub=None):
     stub_state.reset()
     st = stub_state.state
     st["modo_fisica"] = True
@@ -200,7 +200,7 @@ def correr_bucle(pasos, prepara=None, hz=50.0):
     fuente = FuenteGuion(pasos)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        nucleo.bucle_control(b, fuente, hz=hz)
+        nucleo.bucle_control(b, fuente, hz=hz, hub=hub)
     return st, buf.getvalue()
 
 
@@ -503,6 +503,108 @@ def _():
     assert rc == 0, f"rc={rc}\n{salida}"
     assert "Fallo leyendo posiciones (1/3)" in salida
     assert len(st["acciones"]) == 3
+
+
+# ---------------------------------------------------------------------------
+# D) láser (Fase 1, paso 2): la DECISIÓN vive en bucle_control, con hub falso
+# ---------------------------------------------------------------------------
+
+class HubFalso:
+    """Doble mínimo del HiloEsp32 visto desde el núcleo: registra cada
+    set_laser en orden. El núcleo solo puede llamar set_laser (nunca I/O)."""
+
+    def __init__(self):
+        self.llamadas = []  # valores recibidos, en orden
+
+    def set_laser(self, encendido):
+        self.llamadas.append(encendido)
+
+
+@caso("D01 el deseo se reafirma en CADA tick (una llamada por tick), no solo al cambiar")
+def _():
+    # 10 ticks pidiendo láser SIN cambios de estado: si el núcleo llamara
+    # solo "al cambiar", habría 1 llamada y la intención caducaría en el
+    # hub real (TTL 2 s) en pleno uso.
+    hub = HubFalso()
+    pasos = [Comando(deltas={"shoulder_pan": 1.0}, laser=True)] * 10
+    correr_bucle(pasos, hub=hub)
+    # 10 ticks con láser + el OFF explícito del tick de salir
+    assert len(hub.llamadas) == 11, f"llamadas: {len(hub.llamadas)} (¿no es por-tick?)"
+    assert hub.llamadas[:10] == [True] * 10, hub.llamadas
+    assert all(isinstance(v, bool) for v in hub.llamadas), \
+        f"el núcleo debe pasar bool puro: {hub.llamadas}"
+
+
+@caso("D02 AND contra el paro: paro ⇒ OFF aunque la fuente siga pidiendo ON")
+def _():
+    hub = HubFalso()
+    pasos = ([Comando(laser=True)] * 3
+             # fuente maliciosa/rota: pide láser EN el mismo comando del paro
+             + [Comando(paro=True, laser=True)]
+             + [Comando(laser=True)] * 3
+             + [Comando(rearmar=True, laser=True)]
+             + [Comando(laser=True)] * 2)
+    _, salida = correr_bucle(pasos, hub=hub)
+    assert "PARO DE EMERGENCIA" in salida
+    esperado = ([True] * 3      # antes del paro
+                + [False]       # el TICK del paro ya manda OFF
+                + [False] * 3   # en paro: OFF pida lo que pida la fuente
+                + [True]        # tick del rearme: paro resuelto ANTES de decidir
+                + [True] * 2    # tras el rearme
+                + [False])      # OFF explícito al salir
+    assert hub.llamadas == esperado, f"\n  esperado: {esperado}\n  real:     {hub.llamadas}"
+
+
+@caso("D03 hub=None: el láser en los comandos no rompe nada (V1/V2 intactos)")
+def _():
+    pasos = [Comando(deltas={"shoulder_pan": 1.0}, laser=True)] * 5
+    st, salida = correr_bucle(pasos)  # sin hub
+    assert len(st["acciones"]) == 5, "el control debía seguir normal sin hub"
+    assert "láser" not in salida.lower() and "laser" not in salida.lower(), salida
+
+
+@caso("D04 salir manda OFF explícito aunque el comando de salir pida ON")
+def _():
+    hub = HubFalso()
+    pasos = ([Comando(laser=True)] * 2
+             + [Comando(salir=True, laser=True)])  # salir con ON pedido
+    correr_bucle(pasos, hub=hub)
+    assert hub.llamadas == [True, True, False], hub.llamadas
+
+
+@caso("D05 rama de fallo del bus: el láser se sigue reafirmando; el paro ahí también apaga")
+def _():
+    # (a) fallos transitorios de lectura con láser pedido: el láser NO se
+    # apaga por un bus caído (dispositivo aparte) — se reafirma en la rama
+    # de fallo y la intención nunca caduca.
+    hub = HubFalso()
+    pasos = [Comando(laser=True)] * 6
+    _, salida = correr_bucle(pasos, hub=hub,
+                             prepara=lambda st: st["obs_fail_at"].update({3, 4}))
+    assert "Fallo de lectura" in salida, salida
+    assert hub.llamadas == [True] * 6 + [False], \
+        f"debía reafirmar True también en los ticks de fallo: {hub.llamadas}"
+    # (b) un PARO llegado DURANTE el fallo del bus apaga el láser en ese
+    # mismo tick (el paro manda incluso sin bus).
+    hub = HubFalso()
+    pasos = ([Comando(laser=True)]
+             + [Comando(paro=True, laser=True)]
+             + [Comando(laser=True)] * 2)
+    _, salida = correr_bucle(pasos, hub=hub,
+                             prepara=lambda st: st["obs_fail_at"].update({3}))
+    assert "PARO DE EMERGENCIA" in salida, salida
+    assert hub.llamadas == [True, False, False, False, False], \
+        f"el paro en la rama de fallo debía apagar: {hub.llamadas}"
+
+
+@caso("D06 laser no-bool (1, 'ON', 0) llega al hub coaccionado a bool puro")
+def _():
+    hub = HubFalso()
+    pasos = [Comando(laser=1), Comando(laser="ON"), Comando(laser=0)]
+    correr_bucle(pasos, hub=hub)
+    assert hub.llamadas == [True, True, False, False], hub.llamadas
+    assert all(v is True or v is False for v in hub.llamadas), \
+        f"valores no-bool colándose al hub: {hub.llamadas}"
 
 
 # ---------------------------------------------------------------------------

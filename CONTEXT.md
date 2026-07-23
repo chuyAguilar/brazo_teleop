@@ -159,11 +159,11 @@ después de cualquier cambio grande.
    HTTP) llama a `brazo.enviar/leer/torque`. La red solo escribe el buffer de
    `FuenteWebSocket`. → ADR-006.
 2. **Las cinco capas de seguridad viven en `bucle_control`**, no en las fuentes.
-   Una fuente solo propone deltas. → ADR-002, `nucleo.py:352-388`.
+   Una fuente solo propone deltas. → ADR-002, `nucleo.py:388-424`.
 3. **El watchdog congela con torque activo; jamás corta torque.** Cortar torque
    es exclusivo del PARO explícito. → ADR-003, `fuente_ws.py:156-177`.
 4. **El PARO tiene prioridad absoluta** y se atiende incluso durante fallos del
-   bus; se acepta de cualquier cliente autenticado. → `nucleo.py:240-255`,
+   bus; se acepta de cualquier cliente autenticado. → `nucleo.py:268-283`,
    `servidor_ws.py:355-360`.
 5. **El puerto se resuelve por serial, sin fallback.** Nunca abrir un `ttyACM`
    arbitrario. → ADR-004, `puerto.py:17`.
@@ -176,7 +176,7 @@ después de cualquier cambio grande.
    antes de soltar torque. → ADR-015.
 10. **Arranque sin salto:** el objetivo inicial es siempre la posición actual, y
     el rearme refresca `Goal_Position` antes de reactivar el torque. →
-    `nucleo.py:219`, `nucleo.py:330-349`.
+    `nucleo.py:233`, `nucleo.py:400-382`.
 11. **El láser arranca APAGADO siempre** (reset del ESP32 → LOW en `setup()`;
     `HiloEsp32._laser_deseado` nace `False`) y **nada se reenciende solo**: la
     intención se BORRA al desconectar (una reconexión sola nunca re-enciende)
@@ -193,6 +193,12 @@ después de cualquier cambio grande.
     Abrir el serie **resetea el ESP32**: siempre esperar
     `ESP32_ESPERA_POST_OPEN_S` antes del primer comando. →
     `esp32_hub.py:289-369`.
+14. **La decisión del láser es del núcleo y se reafirma en CADA tick**:
+    `bucle_control` llama `hub.set_laser(bool(cmd.laser) and not paro)`
+    incondicionalmente (también durante fallos del bus), con el paro FINAL
+    del tick. Llamarlo "solo al cambiar" rompe el TTL y apaga el láser en
+    pleno uso; quitar el AND deja el láser encendido en paro. `cmd.salir`
+    manda OFF explícito. → ADR-019, `nucleo.py:comandar_laser`.
 
 ---
 
@@ -208,10 +214,11 @@ después de cualquier cambio grande.
 | La cámara (fps/calidad/streams) | `config_ws.py:60-69` | Es lo único que se ajusta para el túnel/datos móviles. Nunca metas lógica de cámara en el camino del control. |
 | La fila de cámara de la página (selector/re-escaneo/toggle) | `web/index.html:369-478` | `videoOculto` es el guard ÚNICO contra relanzamientos del stream: cualquier camino nuevo que llame `intentarVideo()` debe respetarlo (el guard vive dentro de `intentarVideo`, no lo dupliques ni lo saltes). El repoblado del selector es programático (`poblandoSelector`): no dispares `change` desde código. |
 | El envoltorio del brazo | `brazo.py` | Es el único punto que habla con LeRobot. Si actualizas LeRobot, aquí es donde se confirma/rompe la API (ver ADR-016). |
-| El bucle (`bucle_control`) | `nucleo.py:202` | Es compartido por V2 **y** el servidor. Un cambio afecta a ambos. `mostrar_display=False` es el modo servidor (omite solo el bloque ANSI). |
+| El bucle (`bucle_control`) | `nucleo.py:206` | Es compartido por V2 **y** el servidor. Un cambio afecta a ambos. `mostrar_display=False` es el modo servidor (omite solo el bloque ANSI). |
 | Añadir una fuente nueva (p. ej. leader) | nueva clase en su archivo | Implementa `FuenteDeComandos.sondear`; produce solo `Comando`, nunca toques el robot. Heredarás toda la seguridad. → ADR-001. |
 | El firmware del ESP32 o el protocolo serie | `esp32/hub_salidas/hub_salidas.ino` **y** `esp32_hub.py` | Es un CONTRATO de dos lados (BRIEF_Fase1 §2): cambiarlo exige tocar ambos a la par y re-validar en hardware. El watchdog de 1 s y el "todo LOW en reset" del firmware son sagrados. |
 | El hub del ESP32 (`esp32_hub.py`) | `esp32_hub.py`, `config_esp32.py` | Desde fuera SOLO `set_laser()/estado()/detener()` (no bloqueantes). Nada de I/O serie en `bucle_control` ni en el loop de red. `ESP32_HEARTBEAT_HZ` jamás ≤1 Hz (piso de 2 Hz en código). `set_laser(True)` CADUCA (`ESP32_DESEO_FRESCURA_S`): el decisor reafirma en cada tick, nunca "manda una vez y olvida". Ante error, el hub CALLA (no reintenta mantener encendido): callar = apagar, por diseño. |
+| La decisión del láser en el núcleo (`comandar_laser`) | `nucleo.py` | Se llama en CADA tick con el paro FINAL del tick (tras `atender_paro` y rearme) y TAMBIÉN en la rama de fallo del bus. No la muevas antes del `atender_paro` (mandaría ON en el tick del paro) ni la condiciones a "cambió el estado" (el TTL del hub la apagaría a los 2 s). `Comando.laser` es intención SOSTENIDA: las fuentes mandan True cada tick, no un toggle. Con `hub=None`, cero efectos. |
 
 ---
 
@@ -261,7 +268,7 @@ responde a fallos **reales** ya vistos en hardware. Si la IA propone quitar algo
 código sustituye a probar con el brazo plegado/sostenido y el PARO a mano.
 
 **Qué NO dejar que la IA cambie sin revisión humana muy cuidadosa:**
-las cinco capas de seguridad (`nucleo.py:352-388`), el watchdog
+las cinco capas de seguridad (`nucleo.py:388-424`), el watchdog
 (`fuente_ws.py:139-193`), el preflight (`preflight.py`), la resolución de puerto
 (`puerto.py`), la autenticación/roles (`servidor_ws.py`) y la secuencia de
 apagado (`servidor_ws.py:770-809`).

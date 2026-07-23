@@ -51,6 +51,10 @@ class Comando:
     paro: bool = False       # paro de emergencia (torque off, dejar de enviar)
     rearmar: bool = False    # salir del paro (torque on, objetivo = posición actual)
     salir: bool = False      # terminar el bucle limpiamente
+    laser: bool = False      # la fuente QUIERE el láser encendido ESTE tick
+                             # (intención sostenida, no evento: si deja de
+                             # venir True, el láser se apaga — mismo modelo
+                             # hombre-muerto que los deltas)
     avisos: list = field(default_factory=list)  # mensajes de la fuente al operador
 
 
@@ -201,7 +205,7 @@ def _imprimir_bloque(pos, objetivo, limites, n, paro, texto_paso, linea_vitales,
 
 def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
                   limites: dict | None = None, correa: float = CORREA_MAX,
-                  mostrar_display: bool = True) -> None:
+                  mostrar_display: bool = True, hub=None) -> None:
     """Bucle genérico: leer -> sondear fuente -> deltas acotados -> enviar.
 
     Seguridad por capas: cambio de objetivo <= |delta| por tick y en el
@@ -212,6 +216,16 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
     mostrar_display=False (modo servidor) omite SOLO el bloque ANSI que se
     redibuja cada tick — que pelearía con los logs del servidor —; todos los
     prints de eventos (paro, watchdog, alertas, fallos) se conservan.
+
+    hub (opcional): HiloEsp32 del láser. La DECISIÓN vive aquí:
+    `set_laser(bool(cmd.laser) and not paro)` se llama en CADA tick,
+    incondicionalmente — la intención caduca en el hub
+    (ESP32_DESEO_FRESCURA_S) y llamar solo "al cambiar" la dejaría vencer a
+    los 2 s en pleno uso. También se reafirma durante los fallos de lectura
+    del bus (el láser es un dispositivo aparte: un bus caído no debe
+    apagarlo, pero un PARO sí, incluso con el bus caído). Al salir se manda
+    un OFF explícito; el apagado ordenado (detener()+join()) es de quien
+    creó el hub. Con hub=None nada cambia (V1/V2/teclado intactos).
     """
     if limites is None:
         limites = LIMITES
@@ -236,6 +250,20 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
             time.sleep(restante)
         else:
             proximo = time.monotonic()
+
+    def comandar_laser(cmd) -> None:
+        """Reafirma el deseo del láser en CADA tick (la intención caduca en
+        el hub: sin reafirmación constante, OFF a los 2 s). El AND con el
+        paro es la capa de seguridad del núcleo: paro ⇒ láser apagado,
+        pida lo que pida la fuente. Se llama con el `paro` YA actualizado
+        por atender_paro/rearme (el estado final del tick)."""
+        if hub is not None:
+            hub.set_laser(bool(cmd.laser) and not paro)
+
+    def apagar_laser_al_salir() -> None:
+        if hub is not None:
+            hub.set_laser(False)  # OFF explícito; el STOP ordenado
+            #                       (detener+join) es de quien creó el hub
 
     def atender_paro(cmd) -> None:
         """El paro se aplica (y REINTENTA) siempre que el torque pueda seguir
@@ -281,8 +309,12 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
                 print("Rearme IGNORADO durante fallo del bus; reintenta cuando "
                       "la lectura se recupere.")
             if cmd.salir:
+                apagar_laser_al_salir()
                 print("\nSaliendo del bucle de control...")
                 return
+            # El láser se reafirma TAMBIÉN con el bus fallando: es un
+            # dispositivo aparte (un bus caído no lo apaga; un paro sí).
+            comandar_laser(cmd)
             if fallos_lectura >= FALLOS_LECTURA_MAX:
                 print(f"{fallos_lectura} fallos de lectura consecutivos: se aborta.")
                 raise
@@ -324,6 +356,7 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
         # un paro simultáneo con el apagado debe cortar el torque primero.
         atender_paro(cmd)
         if cmd.salir:
+            apagar_laser_al_salir()
             print("\nSaliendo del bucle de control...")
             return
 
@@ -348,7 +381,11 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
                     print(f"\nNo se pudo rearmar (se sigue en paro): {detalle}")
             bloque_en_pantalla = False
 
-        # 4) Aplicar deltas y enviar (solo si no hay paro)
+        # 4) Láser: reafirmar el deseo con el paro YA resuelto (atender_paro
+        #    y rearme de este tick incluidos). Cada tick, sin excepción.
+        comandar_laser(cmd)
+
+        # 5) Aplicar deltas y enviar (solo si no hay paro)
         if not paro:
             for motor, delta in cmd.deltas.items():
                 if motor not in objetivo:
@@ -387,7 +424,7 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
                       f"{type(e).__name__}: {e} — reintentando...")
                 bloque_en_pantalla = False
 
-        # 5) Display
+        # 6) Display
         if mostrar_display:
             _imprimir_bloque(pos, objetivo, limites, n, paro,
                              fuente.descripcion_paso(), linea_vitales,

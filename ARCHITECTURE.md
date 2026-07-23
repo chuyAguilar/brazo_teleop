@@ -14,7 +14,7 @@
 - **Cámara:** fase (a) — video MJPEG — **validada en hardware (Jetson Orin
   Nano)**: webcam USB auto-detectada, video fluido y control simultáneo
   confirmados. Fase (b) — selector, re-escaneo y toggle «ocultar video» en la
-  página — **entregada, pendiente de primera prueba en la Jetson**.
+  página — **en producción en la Jetson**.
 - **Audiencia:** el autor del proyecto, para depurar y modificar con confianza.
   Por eso el nivel de detalle es alto y nada se da por sabido.
 
@@ -33,7 +33,7 @@ El teclado y la red son solo dos implementaciones de esa fuente. Ambas
 alimentan **el mismo bucle**, así que **toda la seguridad de movimiento se
 escribió una sola vez** y cada capa nueva la hereda gratis.
 
-La interfaz está en `nucleo.py:46-73`:
+La interfaz está en `nucleo.py:46-77`:
 
 ```python
 @dataclass
@@ -42,15 +42,16 @@ class Comando:                 # nucleo.py:46
     paro: bool = False         # paro de emergencia (torque off, dejar de enviar)
     rearmar: bool = False      # salir del paro (torque on, objetivo = posición actual)
     salir: bool = False        # terminar el bucle limpiamente
+    laser: bool = False        # la fuente QUIERE el láser encendido ESTE tick
     avisos: list = field(default_factory=list)
 
 @dataclass
-class EstadoBrazo:             # nucleo.py:57
+class EstadoBrazo:             # nucleo.py:61
     posiciones: dict
     objetivo: dict
     paro: bool
 
-class FuenteDeComandos:        # nucleo.py:65
+class FuenteDeComandos:        # nucleo.py:69
     def sondear(self, estado: EstadoBrazo) -> Comando:
         raise NotImplementedError
 ```
@@ -122,11 +123,12 @@ flowchart TD
         web["web/index.html<br/>panel del navegador"]
     end
 
-    subgraph HUB["Hub ESP32 (láser) — aún sin cablear al servidor (Fase 1, paso 4)"]
+    subgraph HUB["Hub ESP32 (láser) — el núcleo ya decide (paso 2); servidor lo cablea en el paso 4"]
         hubmod["esp32_hub.py<br/>HiloEsp32 (serial aislado)"]
         cfge["config_esp32.py<br/>constantes del hub"]
         hubmod --> cfge
     end
+    nuc -. "set_laser(deseo AND no-paro)<br/>cada tick (hub opcional)" .-> hubmod
 
     v1 --> nuc
     v1 --> brz
@@ -176,7 +178,7 @@ núcleo (`config_ws.py:1-5`).
 | `puerto.py` | Resuelve el puerto USB por número de serie | `resolver_puerto()` (`:17`); **no** cae a un `ttyACM` fijo por seguridad (`:4-7`) |
 | `preflight.py` | Chequeo previo de los 6 servos (err/voltaje/temp) con `scservo_sdk` | `verificar_servos()` (`:48`); aborta si `err != 0` |
 | `brazo.py` | Envoltorio del `SO101Follower` de LeRobot | `conectar()` (`:51`), `leer_posiciones()` (`:78`), `enviar()` (`:149`), `intentar_desactivar_torque()` (`:102`), `leer_vitales()` (`:167`) |
-| `nucleo.py` | **El cerebro:** bucle de control genérico + interfaz de fuentes + ayudantes | `bucle_control()` (`:202`), interfaz (`:46-73`), ayudantes V1/V2 (`:80-163`) |
+| `nucleo.py` | **El cerebro:** bucle de control genérico + interfaz de fuentes + ayudantes | `bucle_control()` (`:206`), interfaz (`:46-77`), ayudantes V1/V2 (`:84-167`) |
 
 ### Fuentes de comandos
 
@@ -210,34 +212,38 @@ núcleo (`config_ws.py:1-5`).
 | `esp32_hub.py` | `HiloEsp32`: dueño exclusivo del serie del ESP32, patrón `HiloCamara` | API no bloqueante `set_laser/estado/detener` (`:140-155`), detección por PING→PONG (`:369`), heartbeat = estado deseado (`:254`), silencio→desconexión (`:260`) |
 | `esp32/hub_salidas/hub_salidas.ino` (fuera del repo, junto al proyecto) | Firmware Fase 0 (validado en hardware): watchdog 1 s, latch TRIPPED, todo LOW en reset | contrato serie FIJO (BRIEF_Fase1 §2) — de dos lados |
 
-*Estado: paso 1 de la Fase 1 — el hub existe y está probado con serial
-simulado (`tests/test_esp32.py`); se cablea a `bucle_control`/servidor en
-los pasos 2-4.*
+*Estado: paso 2 de la Fase 1 — el hub existe (`tests/test_esp32.py`) y
+`bucle_control` ya DECIDE el láser (`Comando.laser`, parámetro `hub=`,
+`set_laser(deseo AND no-paro)` reafirmado en cada tick — ADR-019,
+`tests/test_v2.py` D01-D06). Faltan: intención en `FuenteWebSocket`
+(paso 3) y cableado en el servidor + telemetría (paso 4).*
 
 ---
 
 ## 5. El núcleo: `bucle_control` y las capas de seguridad
 
-`bucle_control` (`nucleo.py:202`) es el único bucle que toca el brazo. Su firma
+`bucle_control` (`nucleo.py:206`) es el único bucle que toca el brazo. Su firma
 revela lo genérico que es — recibe la fuente, no sabe cuál es:
 
 ```python
 def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
                   limites: dict | None = None, correa: float = CORREA_MAX,
-                  mostrar_display: bool = True) -> None:      # nucleo.py:202
+                  mostrar_display: bool = True, hub=None) -> None:  # nucleo.py:206
 ```
 
-En cada tick (`nucleo.py:257` en adelante): (1) lee posiciones tolerando
+En cada tick (`nucleo.py:285` en adelante): (1) lee posiciones tolerando
 transitorios del bus, (2) cada N muestras lee voltaje/temperatura, (3) sondea la
-fuente, (4) atiende el PARO/rearme, (5) aplica los deltas y envía.
+fuente, (4) atiende el PARO/rearme, (5) si hay `hub`, reafirma el láser con el
+paro ya resuelto — `set_laser(bool(cmd.laser) and not paro)`, CADA tick,
+también durante fallos del bus (ADR-019) —, (6) aplica los deltas y envía.
 
 ### Las cinco capas de seguridad de movimiento
 
-Todas viven en el bloque de aplicación de deltas (`nucleo.py:352-388`). Cada una
+Todas viven en el bloque de aplicación de deltas (`nucleo.py:388-424`). Cada una
 responde a un fallo real detectado en hardware:
 
 ```python
-for motor, delta in cmd.deltas.items():                       # nucleo.py:353
+for motor, delta in cmd.deltas.items():                       # nucleo.py:390
     ...
     obj = objetivo[motor]
     correa_motor = CORREA_POR_MOTOR.get(motor, correa)
@@ -259,14 +265,14 @@ brazo.enviar(objetivo)   # (4) max_relative_target recorta DENTRO de LeRobot
 
 | # | Capa | Qué garantiza | Dónde |
 |---|---|---|---|
-| 1 | **Clamp** a límites | El objetivo nunca sale del rango físico real (con margen del 5%; 1% en gripper) | `config.py:LIMITES` (`:116`), aplicado en `nucleo.py:365` |
-| 2 | **Guardia de dirección** | El objetivo solo avanza en el sentido de la orden; si arranca fuera, *reentra* sin saltar | `nucleo.py:371-374` |
-| 3 | **Correa (leash)** | El objetivo nunca se adelanta ±12 u a la posición real: si el brazo se atasca, deja de forzar | `config.py:CORREA_MAX` (`:142`), aplicado en `nucleo.py:363` |
+| 1 | **Clamp** a límites | El objetivo nunca sale del rango físico real (con margen del 5%; 1% en gripper) | `config.py:LIMITES` (`:116`), aplicado en `nucleo.py:402` |
+| 2 | **Guardia de dirección** | El objetivo solo avanza en el sentido de la orden; si arranca fuera, *reentra* sin saltar | `nucleo.py:408-411` |
+| 3 | **Correa (leash)** | El objetivo nunca se adelanta ±12 u a la posición real: si el brazo se atasca, deja de forzar | `config.py:CORREA_MAX` (`:142`), aplicado en `nucleo.py:400` |
 | 4 | **`max_relative_target`** | LeRobot recorta cada envío a ≤8 u (capa extra, dentro de `send_action`) | `config.py:39`, `brazo.py:149` |
-| 5 | **PARO de emergencia** | Corta el torque al instante, prioridad absoluta, se reintenta si el bus falla | `atender_paro()` `nucleo.py:240-255` |
+| 5 | **PARO de emergencia** | Corta el torque al instante, prioridad absoluta, se reintenta si el bus falla | `atender_paro()` `nucleo.py:268-283` |
 
 El **rearme** refresca `Goal_Position` *antes* de reactivar el torque, para que
-el brazo no dé un tirón hacia el objetivo previo al paro (`nucleo.py:330-349`).
+el brazo no dé un tirón hacia el objetivo previo al paro (`nucleo.py:400-382`).
 
 ---
 
@@ -378,7 +384,7 @@ que libera peers cuya red murió en silencio.
 ```
 tecla mantenida
   → teclado.py: lee stdin crudo (termios) → interpretar_bytes() → Comando(deltas)   [teclado.py:80,223]
-  → nucleo.bucle_control: clamp + correa + dirección                                 [nucleo.py:352]
+  → nucleo.bucle_control: clamp + correa + dirección                                 [nucleo.py:388]
   → brazo.enviar() → LeRobot send_action() → bus serie Feetech → servos              [brazo.py:149]
 ```
 
@@ -492,12 +498,12 @@ flowchart LR
 | Físico | 12V follower / 5V leader, nunca cruzar; nunca hot-plug | README §Seguridad |
 | Arranque | Preflight: ping + `err`/voltaje/temp; aborta si `err != 0` | `preflight.py:48` |
 | Puerto | Resolución por serial; sin fallback a puerto fijo | `puerto.py:17` |
-| Movimiento | Clamp · correa · guardia de dirección · `max_relative_target` | `nucleo.py:352-388` |
-| Emergencia | PARO (torque off), prioridad absoluta, reintentable | `nucleo.py:240-255` |
+| Movimiento | Clamp · correa · guardia de dirección · `max_relative_target` | `nucleo.py:388-424` |
+| Emergencia | PARO (torque off), prioridad absoluta, reintentable | `nucleo.py:268-283` |
 | Red | Watchdog (congela, no cae) · heartbeat mando + protocolo | `fuente_ws.py:156`, `config_ws.py:14-32` |
 | Acceso | Token obligatorio · roles · token de sesión para video | `servidor_ws.py:634,290,117` |
 | Cierre | Ctrl+C ignorado en limpieza · aviso antes de soltar torque · salida forzada si el serie se atasca | `servidor_ws.py:770-809` |
-| Bus | Reintentos ante transitorios half-duplex («no status packet») | `brazo.py:51-76`, `nucleo.py:149-163` |
+| Bus | Reintentos ante transitorios half-duplex («no status packet») | `brazo.py:51-76`, `nucleo.py:153-167` |
 
 ---
 
@@ -528,7 +534,7 @@ actual ya deja preparados los puntos de entrada:
 - **Control por líder** → una nueva clase `FuenteLeader(FuenteDeComandos)`. El
   bucle no cambia: leería la pose del brazo leader (otro `SO101...` a 5V) y
   emitiría `Comando(deltas)` hacia el objetivo del follower. Todas las capas de
-  seguridad (§5) aplicarían igual. Punto de enganche: `nucleo.py:65` (interfaz)
+  seguridad (§5) aplicarían igual. Punto de enganche: `nucleo.py:69` (interfaz)
   y `brazo.py` (haría falta un envoltorio del leader, análogo al del follower).
 - **Varios brazos** → hoy `BrazoFollower` (`brazo.py:29`) y el bucle asumen un
   solo brazo (un `ID_CALIBRACION`, un serial). Escalar implicaría parametrizar
