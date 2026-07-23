@@ -29,6 +29,8 @@
 | [ADR-014](#adr-014) | Página web autocontenida, sin dependencias externas |
 | [ADR-015](#adr-015) | Limpieza a prueba de Ctrl+C, con salida forzada si el serie se atasca |
 | [ADR-016](#adr-016) | API de LeRobot protegida y con diagnóstico cuando no está confirmada |
+| [ADR-017](#adr-017) | El láser lo gobierna un ESP32 fail-safe con watchdog propio, no un GPIO de la Jetson |
+| [ADR-018](#adr-018) | Serial del ESP32 en hilo daemon aislado; el estado deseado ES el heartbeat |
 
 ---
 
@@ -374,6 +376,67 @@ para siempre; un error de *comunicación* solo se cuenta y se reintenta
 - ⚠️ Si `enable_torque` falla a medias, el estado del torque se asume
   **incierto** (lo peor) para que la salida pida sostener el brazo
   (`brazo.py:137-147`).
+
+---
+
+## ADR-017
+### El láser lo gobierna un ESP32 fail-safe con watchdog propio, no un GPIO de la Jetson
+
+**Contexto.** La Fase 1 añade una salida de potencia (láser; hoy un LED). Un
+GPIO directo de la Jetson mantendría su último estado si el proceso Python (o
+el sistema entero) muere — un láser encendido sin nadie al mando. Se necesita
+un apagado garantizado **por hardware ajeno al host**.
+
+**Decisión.** Un **ESP32 dedicado** actúa como hub de salidas esclavo
+(`esp32/hub_salidas/hub_salidas.ino`, Fase 0 validada en hardware) con un
+contrato serie **fijo** (BRIEF_Fase1 §2): `PING/STATUS/LASER n ON|OFF/STOP`,
+líneas `\n`. Su regla central: **sin línea válida en 1 s → apaga todo y
+latchea TRIPPED**; nada se reenciende solo; tras reset todo arranca en LOW.
+La Jetson DECIDE, el ESP32 ejecuta y reporta.
+
+**Consecuencias.**
+- ✅ Si el proceso muere, el cable se cae o la Jetson se cuelga, el láser se
+  apaga solo en ≤1 s — sin depender de ningún software del host.
+- ✅ **Doble watchdog**: el del host (hombre-muerto del operador, fase 1
+  pasos 2-4) decide la intención; el del ESP32 es la última línea de defensa.
+- ⚠️ El contrato serie es de **dos lados**: cambiarlo exige tocar firmware y
+  `esp32_hub.py` a la par (y re-validar en hardware).
+- ⚠️ Abrir el puerto serie **resetea el ESP32** (DTR): el host debe esperar
+  ~2 s tras `open()` (`config_esp32.py:ESP32_ESPERA_POST_OPEN_S`) — y ese
+  reset es deseable: deja el hub en estado conocido, todo apagado.
+
+---
+
+## ADR-018
+### Serial del ESP32 en hilo daemon aislado; el estado deseado ES el heartbeat
+
+**Contexto.** El I/O serie es lento y falible; dentro de `bucle_control`
+colgaría el lazo de 15 Hz (disparando watchdogs) y dentro del loop de red
+bloquearía a los clientes. Mismo problema ya resuelto para la cámara.
+
+**Decisión.** `esp32_hub.HiloEsp32` (patrón `HiloCamara`): hilo `daemon`,
+dueño exclusivo del puerto, API no bloqueante bajo lock
+(`set_laser()/estado()/detener()`, `esp32_hub.py:126-137`), toda excepción
+muere dentro. El bucle reenvía el **estado deseado** (`LASER 1 ON|OFF`) a
+`ESP32_HEARTBEAT_HZ` (5 Hz): **ese comando es el heartbeat** del watchdog
+del ESP32 — no hay un canal de "keepalive" aparte que pudiera mantener vivo
+un estado no deseado. La telemetría (`laser_confirmado`, watchdog) sale del
+`STATUS` **real** del firmware (1 Hz), no del deseo. El puerto se identifica
+**por protocolo** (PING→PONG probando candidatos, `esp32_hub.py:233`): el
+by-id CP2102 solo ordena candidatos (los clones comparten serial de fábrica)
+y jamás se toca un `ttyACM` (familia del brazo). Ante error de I/O **o
+silencio total** (>2 s sin respuestas, `esp32_hub.py:208`), el hub cierra y
+**no comanda nada** durante el backoff: el watchdog del ESP32 apaga.
+
+**Consecuencias.**
+- ✅ Un ESP32 desconectado/colgado jamás afecta al control del brazo.
+- ✅ La reacción a cualquier duda es *callar* — que es exactamente lo que el
+  firmware interpreta como "apágalo todo". Fail-safe compuesto.
+- ✅ Al reconectar, el hub re-manda el estado deseado vigente (no "recuerda"
+  el ESP32: el latch TRIPPED se limpia con el primer mando, por contrato).
+- ⚠️ El disparo del watchdog del ESP32 es transitorio en telemetría (el
+  propio mando lo limpia): la evidencia estable es el aviso en consola
+  (`esp32_hub.py:_procesar_linea`).
 
 ---
 

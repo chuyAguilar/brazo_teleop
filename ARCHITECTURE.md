@@ -122,6 +122,12 @@ flowchart TD
         web["web/index.html<br/>panel del navegador"]
     end
 
+    subgraph HUB["Hub ESP32 (láser) — aún sin cablear al servidor (Fase 1, paso 4)"]
+        hubmod["esp32_hub.py<br/>HiloEsp32 (serial aislado)"]
+        cfge["config_esp32.py<br/>constantes del hub"]
+        hubmod --> cfge
+    end
+
     v1 --> nuc
     v1 --> brz
     v1 --> prf
@@ -194,6 +200,17 @@ núcleo (`config_ws.py:1-5`).
 |---|---|---|
 | `config_ws.py` | Constantes **solo** de red/cámara | `WATCHDOG_MS` (`:19`), `HEARTBEAT_MS` (`:25`), `WS_HEARTBEAT_S` (`:32`), `CAMARA_*` (`:60-69`) |
 | `camara.py` | Captura de webcam en hilo aislado (detección, buffer JPEG, reintentos) | `HiloCamara` (`:128`), `detectar_camaras()` (`:64`) |
+
+### Hub ESP32 (láser — Fase 1; hoy la salida es un LED)
+
+| Archivo | Responsabilidad | Puntos clave |
+|---|---|---|
+| `config_esp32.py` | Constantes del hub (baudios, heartbeat, timeouts, espera post-open) | heartbeat **> 1 Hz** obligatorio (watchdog del firmware = 1 s) |
+| `esp32_hub.py` | `HiloEsp32`: dueño exclusivo del serie del ESP32, patrón `HiloCamara` | API no bloqueante `set_laser/estado/detener` (`:126-137`), detección por PING→PONG (`:233`), heartbeat = estado deseado (`:168`), silencio→desconexión (`:208`) |
+| `esp32/hub_salidas/hub_salidas.ino` (fuera del repo, junto al proyecto) | Firmware Fase 0 (validado en hardware): watchdog 1 s, latch TRIPPED, todo LOW en reset | contrato serie FIJO (BRIEF_Fase1 §2) — de dos lados |
+
+*Estado: paso 1 de la Fase 1 — el hub existe y está probado con serial
+simulado; se cablea a `bucle_control`/servidor en los pasos 2-4.*
 | `web/index.html` | Panel de teleoperación autocontenido (HTML+CSS+JS, sin dependencias); incluye la fila de cámara de la fase (b): selector, re-escaneo y toggle «ocultar video» | protocolo JSON (`:204-206`), fila de cámara (HTML `:174-181`, JS `:369-478`) |
 
 ---
@@ -441,6 +458,10 @@ flowchart LR
   de sobrevoltaje (README §Seguridad).
 - **Placa driver:** Seeed (SKU 100011625, chip WCH CH343), serial USB
   `5AAF219006` (`config.py:11-14`).
+- **Hub ESP32 (láser):** ESP32 DevKit V1 (chip serie CP2102) por
+  `/dev/ttyUSB*` — familia distinta de los `ttyACM` del brazo. Firmware
+  `hub_salidas.ino` (Fase 0, validado): watchdog de 1 s, todo apagado en
+  reset. Hoy gobierna un LED; el láser real es la Fase 2.
 - **Cómputo (host):** **Jetson Orin Nano (Yahboom)**, JetPack 6.2 (L4T
   R36.4.3), Ubuntu 22.04 **aarch64**, host `yahboom`, usuario `jetson`,
   entorno conda `lerobot` (LeRobot 0.4.4, fork Seeed) con **torch en CPU**,
@@ -534,6 +555,8 @@ brazo_teleop/
 ├── teclado.py           FuenteTeclado (stdin crudo, por SSH)
 ├── fuente_ws.py         FuenteWebSocket (buffer thread-safe + watchdog)
 ├── camara.py            captura de webcam en hilo aislado
+├── config_esp32.py      constantes del hub ESP32 (láser)
+├── esp32_hub.py         HiloEsp32: serial del ESP32 aislado (láser)
 ├── v1_monitor.py        app V1: monitor de solo lectura
 ├── v2_teleop_teclado.py app V2: control por teclado
 ├── servidor_ws.py       servidor HTTP+WS (control + red + cámara)

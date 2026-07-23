@@ -112,8 +112,10 @@ Teleoperación por red reutilizando el mismo `bucle_control` (hereda clamp, corr
 
 ```bash
 conda activate lerobot
-pip install aiohttp
+pip install aiohttp pyserial
 ```
+(`pyserial` es para el hub ESP32 del láser — Fase 1; sin él, el servidor
+funciona igual y solo se deshabilita el láser.)
 
 ### Arrancar el servidor (en la Jetson)
 
@@ -235,6 +237,8 @@ Reporta fluidez y latencia del video por el túnel (si va pesado, bajamos fps/ca
 | `cliente_prueba.py` | Cliente de consola de la fase (a), con las pruebas del watchdog |
 | `web/index.html` | Página de teleoperación (fase b): panel autocontenido HTML+CSS+JS servido por `servidor_ws.py`, sin dependencias externas |
 | `camara.py` | Captura de webcam en hilo dedicado, aislada del control (detección, buffer JPEG, reintentos) |
+| `config_esp32.py` | Constantes del hub ESP32 del láser (baudios, heartbeat, timeouts) |
+| `esp32_hub.py` | `HiloEsp32`: serial del ESP32 en hilo aislado (láser; Fase 1 — pendiente de cablear al servidor) |
 | `rangos_observados.json` | Generado por V1 al salir: mín/máx real por articulación |
 
 ## Próximo

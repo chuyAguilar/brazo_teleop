@@ -129,6 +129,18 @@ giro continuo sin topes (`config.py:95-100`).
 | `CAMARA_CALIDAD_JPEG` | 70 | Calidad JPEG (baja = menos datos móviles) |
 | `CAMARA_MAX_STREAMS` | 3 | Streams MJPEG simultáneos |
 
+### Hub ESP32 — láser (`config_esp32.py`)
+
+| Parámetro | Valor | Qué controla |
+|---|---|---|
+| `ESP32_BAUDIOS` | 115200 | Serie del ESP32 (contrato fijo) |
+| `ESP32_HEARTBEAT_HZ` | 5 | Reenvío del estado deseado; **SIEMPRE > 1 Hz** (watchdog del firmware = 1 s) |
+| `ESP32_INDICE_LASER` | 1 | Salida en la tabla del firmware (`LASER 1 ...`) |
+| `ESP32_ESPERA_POST_OPEN_S` | 2.0 | Abrir el puerto RESETEA el ESP32 (DTR); esperar su arranque |
+| `ESP32_REINTENTO_S` | 2.0 | Backoff de reconexión |
+| `ESP32_SILENCIO_MAX_S` | 2.0 | Sin respuestas → tratar como desconexión |
+| `ESP32_STATUS_CADA_S` | 1.0 | Sondeo del estado REAL (telemetría) |
+
 ---
 
 ## 3. Invariantes que NO se deben romper
@@ -159,6 +171,18 @@ después de cualquier cambio grande.
 10. **Arranque sin salto:** el objetivo inicial es siempre la posición actual, y
     el rearme refresca `Goal_Position` antes de reactivar el torque. →
     `nucleo.py:219`, `nucleo.py:330-349`.
+11. **El láser arranca APAGADO siempre** (reset del ESP32 → LOW en `setup()`;
+    `HiloEsp32._laser_deseado` nace `False`) y **nada se reenciende solo**: el
+    host debe re-mandar ON tras cualquier corte. → ADR-017/018,
+    `esp32_hub.py:99-137`.
+12. **El watchdog de 1 s del ESP32 es la ÚLTIMA línea de defensa, no la
+    primera**: el hub, ante error o silencio, deja de comandar (no "reintenta
+    mantener encendido"). El heartbeat del host es el estado deseado a
+    `ESP32_HEARTBEAT_HZ` (>1 Hz obligatorio). → ADR-018, `esp32_hub.py:168`.
+13. **`/dev/ttyUSB*` (ESP32) ≠ `/dev/ttyACM*` (brazo)**: el hub jamás abre un
+    `ttyACM`, y solo se queda con un puerto que responda `PONG`. Abrir el
+    serie **resetea el ESP32**: siempre esperar `ESP32_ESPERA_POST_OPEN_S`
+    antes del primer comando. → `esp32_hub.py:60-75,233-287`.
 
 ---
 
@@ -176,6 +200,8 @@ después de cualquier cambio grande.
 | El envoltorio del brazo | `brazo.py` | Es el único punto que habla con LeRobot. Si actualizas LeRobot, aquí es donde se confirma/rompe la API (ver ADR-016). |
 | El bucle (`bucle_control`) | `nucleo.py:202` | Es compartido por V2 **y** el servidor. Un cambio afecta a ambos. `mostrar_display=False` es el modo servidor (omite solo el bloque ANSI). |
 | Añadir una fuente nueva (p. ej. leader) | nueva clase en su archivo | Implementa `FuenteDeComandos.sondear`; produce solo `Comando`, nunca toques el robot. Heredarás toda la seguridad. → ADR-001. |
+| El firmware del ESP32 o el protocolo serie | `esp32/hub_salidas/hub_salidas.ino` **y** `esp32_hub.py` | Es un CONTRATO de dos lados (BRIEF_Fase1 §2): cambiarlo exige tocar ambos a la par y re-validar en hardware. El watchdog de 1 s y el "todo LOW en reset" del firmware son sagrados. |
+| El hub del ESP32 (`esp32_hub.py`) | `esp32_hub.py`, `config_esp32.py` | Desde fuera SOLO `set_laser()/estado()/detener()` (no bloqueantes). Nada de I/O serie en `bucle_control` ni en el loop de red. `ESP32_HEARTBEAT_HZ` jamás ≤1 Hz. Ante error, el hub CALLA (no reintenta mantener encendido): callar = apagar, por diseño. |
 
 ---
 
