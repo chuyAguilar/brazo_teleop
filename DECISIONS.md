@@ -32,6 +32,7 @@
 | [ADR-017](#adr-017) | El láser lo gobierna un ESP32 fail-safe con watchdog propio, no un GPIO de la Jetson |
 | [ADR-018](#adr-018) | Serial del ESP32 en hilo daemon aislado; el estado deseado ES el heartbeat |
 | [ADR-019](#adr-019) | La DECISIÓN del láser vive en `bucle_control` (AND con el paro), reafirmada en cada tick |
+| [ADR-020](#adr-020) | Láser en el servidor: mensaje solo-controlador, hub tolerante al arranque, telemetría del estado REAL |
 
 ---
 
@@ -503,6 +504,67 @@ explícito antes de retornar (el apagado ordenado del hilo —
   TCP de la conexión del controlador garantiza que un ON pre-paro nunca
   llega después de su propio "rearmar" (`tests/test_ws.py` L09; los 4
   borrados verificados por mutación).
+
+---
+
+## ADR-020
+### Láser en el servidor: mensaje solo-controlador, hub tolerante al arranque, telemetría del estado REAL
+
+**Contexto.** Con la intención (fuente), la decisión (núcleo) y el I/O
+(hub) ya construidos, faltaba el cableado del servidor: quién puede pedir
+el láser, cómo arranca el hub sin volverse una dependencia dura, y qué ve
+la página.
+
+**Decisión.**
+- **Mensaje `{"type":"laser","active":bool}` SOLO del controlador**: el
+  handler vive detrás del guard de rol (`servidor_ws.py:_procesar_mensaje`),
+  nunca en la sección temprana de `paro`/`ping`. Validación bool ESTRICTA
+  calcada de `control` (un `"true"` string encendería un láser que el
+  cliente quiso apagar). El espectador tiene el PARO para emergencias — que
+  además borra la intención en la fuente.
+- **Arranque tolerante (patrón cámara)**: `HiloEsp32` se crea en `main()`
+  antes del brazo (solapa el reset por DTR de ~2 s con el preflight),
+  conecta en segundo plano con su backoff; sin ESP32, el control sigue y la
+  telemetría dice por qué. `--sin-esp32` no abre serie alguno (hub=None ⇒
+  comportamiento idéntico al previo a la Fase 1); `--puerto-esp32` fuerza
+  puerto (un ttyACM se rechaza sin abrirlo, regla del hub).
+- **Telemetría = estado REAL**: el broadcast lleva
+  `laser: {conectado, encendido, watchdog, detalle}` desde `hub.estado()`
+  (lo que confirmó el `STATUS` del firmware), jamás la intención — la
+  página del paso 5 muestra lo que ES, no lo que se pidió. `None` = láser
+  deshabilitado; `bienvenida.laser_disponible` para pintar el botón desde
+  el arranque.
+- **Apagado ordenado en el `finally` de `main()`**: `pedir_salir()` →
+  `hilo.join(5)` (el bucle manda su OFF al salir) → `hub.detener()` →
+  `hub.join(1)` (el STOP sale por el cable antes de morir el proceso) →
+  ceremonia del brazo. Si el join vence o el proceso muere feo
+  (`os._exit`), el watchdog de 1 s del firmware apaga igual: última línea
+  de defensa, no la primera.
+
+- **Autoridad por IDENTIDAD, no por rol capturado**: todo mensaje que manda
+  (control, laser, rearmar, soltar_todo, paso, cámara) y el `ping` que
+  alimenta el hombre-muerto exigen `ws is estado.controlador`, no la
+  variable local `rol` (que se capturó al conectar y no caduca). Así, un
+  frame en vuelo de un controlador que ya perdió el rol no puede encender
+  el láser, mover el brazo ni mantener vivo el watchdog bajo el operador
+  nuevo. El PARO sigue aceptándose de cualquiera — pero el de un espectador
+  **no** refresca el reloj del controlador (`pedir_paro(es_controlador=)`):
+  si el operador murió en silencio, el paro de un tercero no debe fingir
+  que "volvió a latir".
+
+**Consecuencias.**
+- ✅ Cadena completa verificable sin hardware: `tests/test_ws.py` S06
+  demuestra clic WS → `LASER 1 ON` en el serial simulado → telemetría de
+  vuelta; S05 el paro de espectador por otra conexión y el rearme que no
+  re-enciende, por sockets reales; S07 el hombre-muerto E2E (callar o
+  cerrar la pestaña con el láser encendido); S08 la guardia de identidad.
+- ✅ El ESP32 es 100% opcional: ausente, roto o deshabilitado, el control
+  del brazo es byte-a-byte el de antes.
+- ⚠️ El hub arranca aunque no haya ESP32 y reintenta cada 2 s para
+  siempre: es ruido de consola esperado (un candidato fallando), no un
+  error — `--sin-esp32` lo silencia del todo.
+- ⚠️ La página vieja (sin fase 1) ignora `laser`/`laser_disponible`: no
+  hay ruptura de protocolo, pero tampoco botón — el paso 5 la actualiza.
 
 ---
 

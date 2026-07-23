@@ -8,7 +8,7 @@ Control del brazo follower, construido por capas validadas:
 - **Página web — fase (b): VALIDADA en hardware**, en producción por el **túnel Cloudflare (paso 5, validado: se controla desde el celular con datos móviles)**.
 - **Cámara (paso 4) — fase (a): VALIDADA en hardware (Jetson).** Video MJPEG de la webcam en la misma página, auto-detección y control simultáneo confirmados.
 - **Cámara — fase (b): en producción en la Jetson.** Selector de cámara, re-escaneo y toggle «ocultar video» en la página (solo cambió `web/index.html`; el servidor no se tocó).
-- **Fase 1 (láser por hub ESP32) — pasos 1-3 hechos:** el hub existe (`tests/test_esp32.py`), el **núcleo decide el láser** (`Comando.laser` + `bucle_control(hub=)`: `set_laser(deseo AND no-paro)` cada tick — ADR-019) y la **fuente WS lleva la intención** con limpiezas hombre-muerto (paro/watchdog/desconexión ⇒ borrada; el rearme NUNCA re-enciende sin orden fresca). Falta el cableado del servidor (paso 4); el firmware `hub_salidas.ino` (Fase 0) ya está validado en hardware.
+- **Fase 1 (láser por hub ESP32) — pasos 1-4 hechos (cadena completa sin hardware):** hub aislado + decisión en el núcleo (`set_laser(deseo AND no-paro)` cada tick — ADR-019) + intención hombre-muerto en la fuente WS (el rearme NUNCA re-enciende sin orden fresca) + servidor cableado (mensaje `laser` solo-controlador, telemetría real, `--sin-esp32`, apagado ordenado — ADR-020). Probado hasta el serial simulado (clic WS → `LASER 1 ON`). Faltan: botón en la página (paso 5) y validación en hardware (paso 6). Firmware `hub_salidas.ino` (Fase 0) ya validado en hardware.
 
 ## ⚠️ SEGURIDAD — leer antes de conectar nada
 
@@ -144,6 +144,10 @@ Opciones del servidor:
 | `--sin-preflight` | Omite el chequeo de servos (solo si el chequeo en sí falla) |
 | `--camara N` | Fuerza el índice de webcam (por defecto: auto-detección) |
 | `--sin-camara` | Deshabilita el video por completo |
+| `--puerto-esp32 RUTA` | Fuerza el puerto serie del hub ESP32 (por defecto: detección por PING→PONG; un `ttyACM` se rechaza siempre) |
+| `--sin-esp32` | Deshabilita el láser por completo (no se abre serie alguno) |
+
+**Láser (Fase 1):** el servidor arranca el hub ESP32 en segundo plano (tolerante: sin ESP32, el control sigue y la telemetría lo dice). Solo el **controlador** puede pedir el láser (mensaje `{"type":"laser","active":true|false}`, bool estricto); un espectador tiene el PARO, que además apaga el láser y borra la intención. El broadcast de estado lleva el estado **real** confirmado por el firmware (`laser: {conectado, encendido, watchdog, detalle}`; `null` = deshabilitado). Al apagar el servidor, el `STOP` sale por el cable antes de morir el proceso; si algo muere feo, el watchdog de 1 s del propio ESP32 apaga la salida.
 
 ### Cliente de prueba (fase a)
 
@@ -238,7 +242,7 @@ webcam. Dependencias: `pip install aiohttp Pillow`. Se corren una a una:
 ```bash
 python tests/test_v1.py      # 19 escenarios: monitor V1
 python tests/test_v2.py      # 40 casos: núcleo + teclado + decisión del láser
-python tests/test_ws.py      # 25 casos: servidor WS (sockets reales) + intención del láser
+python tests/test_ws.py      # 34 casos: servidor WS (sockets reales) + láser (fuente y servidor)
 python tests/test_camara.py  # 15 casos: cámara + MJPEG
 python tests/test_esp32.py   # 22 casos: hub ESP32 (firmware emulado)
 ```
@@ -266,7 +270,7 @@ Cada una imprime `N/N casos PASS`; crean sus dispositivos falsos
 | `camara.py` | Captura de webcam en hilo dedicado, aislada del control (detección, buffer JPEG, reintentos) |
 | `config_esp32.py` | Constantes del hub ESP32 del láser (baudios, heartbeat, timeouts) |
 | `esp32_hub.py` | `HiloEsp32`: serial del ESP32 en hilo aislado (láser; Fase 1 — pendiente de cablear al servidor) |
-| `tests/` | Suites de regresión sin hardware (121 casos) + stubs de lerobot/cv2/scservo/pyserial |
+| `tests/` | Suites de regresión sin hardware (130 casos) + stubs de lerobot/cv2/scservo/pyserial |
 | `rangos_observados.json` | Generado por V1 al salir: mín/máx real por articulación |
 
 ## Próximo

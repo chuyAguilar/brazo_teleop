@@ -14,6 +14,11 @@ Seguridad:
   solo lectura (el PARO sí se acepta de cualquiera: es paro de emergencia).
 - WATCHDOG: sin mensajes del controlador (o conexión cerrada) el brazo se
   CONGELA (deltas cero, torque activo). Nunca corta torque por watchdog.
+- LÁSER (Fase 1, hub ESP32): solo el CONTROLADOR puede pedirlo (mensaje
+  "laser", bool estricto); la intención vive en FuenteWebSocket con
+  limpiezas hombre-muerto, la decisión en bucle_control (AND con el paro) y
+  el I/O serie en HiloEsp32 (aislado, opcional: --sin-esp32). La telemetría
+  del broadcast trae el estado REAL confirmado por el firmware.
 - Bind por defecto a 127.0.0.1; exponer al tailnet requiere --host explícito.
 - Cierre limpio: Ctrl+C -> el bucle de control termina -> disconnect
   (torque off). ANTES DE APAGAR, deja el brazo en posición segura: en
@@ -77,6 +82,7 @@ from config_ws import (
     WS_HEARTBEAT_S,
 )
 import camara as modulo_camara
+import esp32_hub
 from fuente_ws import FuenteWebSocket
 from nucleo import bucle_control, limpiar_conexion_fallida
 from puerto import resolver_puerto
@@ -101,6 +107,8 @@ class EstadoServidor:
         # --- cámara (opcional; None = video deshabilitado) ---
         self.hilo_camara = None          # camara.HiloCamara | None
         self.camaras_detectadas: list = []
+        # --- hub ESP32 del láser (opcional; None = láser deshabilitado) ---
+        self.hub = None                  # esp32_hub.HiloEsp32 | None
         self.sesiones: dict = {}         # token_sesion -> WebSocketResponse
         self.streams_camara = 0
         self.streams_por_sesion: dict = {}   # token_sesion -> n streams
@@ -318,6 +326,7 @@ async def manejar_ws(request):
             "sesion": sesion,               # para /camara?s=... (video)
             "camaras": estado.camaras_detectadas,
             "camara_activa": camara_activa,
+            "laser_disponible": estado.hub is not None,
         })
 
         async for msg in ws:
@@ -354,15 +363,21 @@ async def _procesar_mensaje(ws, rol, texto, fuente: FuenteWebSocket,
         return
     # El PARO se acepta de CUALQUIER cliente autenticado: es un paro de
     # emergencia y quien está viendo el brazo debe poder detenerlo.
+    # IDENTIDAD, no rol local: `rol` se capturó al conectar y no caduca. Si
+    # este WS perdió el rol (otro cliente lo tomó al verlo cerrado), un frame
+    # SUYO que aún estuviera en vuelo no puede mandar sobre el brazo ni sobre
+    # el láser bajo el controlador nuevo — ni mantenerle vivo el watchdog.
+    manda = (rol == "controlador" and ws is estado.controlador)
+
     if tipo == "paro":
-        fuente.pedir_paro()
+        fuente.pedir_paro(es_controlador=manda)
         print(f"[ws] PARO solicitado por la red (rol: {rol})")
         return
     if tipo == "ping":
-        if rol == "controlador":
+        if manda:
             fuente.latido()
         return
-    if rol != "controlador":
+    if not manda:
         if estado.controlador is None or estado.controlador.closed:
             msg = ("no hay controlador ahora mismo: reconecta para tomar el control "
                    "(los espectadores no se promueven solos)")
@@ -387,6 +402,23 @@ async def _procesar_mensaje(ws, rol, texto, fuente: FuenteWebSocket,
         error = fuente.set_control(datos.get("motor"), int(direccion), activo)
         if error:
             await ws.send_json({"type": "error", "msg": error})
+    elif tipo == "laser":
+        # SOLO el controlador llega aquí (guard de rol arriba): un espectador
+        # jamás enciende el láser — para emergencias tiene el PARO, que
+        # además borra la intención en la fuente. Validación ESTRICTA como
+        # en "control": {"active":"true"} (string truthy) encendería un
+        # láser que el cliente quiso apagar.
+        activo = datos.get("active")
+        if not isinstance(activo, bool):
+            await ws.send_json({"type": "error",
+                                "msg": f"active debe ser booleano JSON true/false "
+                                       f"(recibido {activo!r})"})
+            return
+        if estado.hub is None:
+            await ws.send_json({"type": "error", "msg": "el láser está deshabilitado"})
+            return
+        fuente.set_laser_pedido(activo)
+        print(f"[laser] {'ON' if activo else 'OFF'} pedido por el controlador")
     elif tipo == "soltar_todo":
         fuente.soltar_todo()
     elif tipo == "rearmar":
@@ -537,7 +569,16 @@ async def publicar_estado(app):
             # (los navegadores no siempre disparan error al cortarse un MJPEG).
             estado_camara = (estado.hilo_camara.estado()[0]
                              if estado.hilo_camara else None)
-            mensaje = {"type": "estado", **snap, "camara": estado_camara}
+            # Telemetría del láser: estado REAL del hub (lo que confirma el
+            # STATUS del firmware), no la intención — la página del paso 5
+            # muestra esto, nunca "lo que se pidió". None = deshabilitado.
+            laser = None
+            if estado.hub is not None:
+                conectado, encendido, wd, detalle = estado.hub.estado()
+                laser = {"conectado": conectado, "encendido": encendido,
+                         "watchdog": wd, "detalle": detalle}
+            mensaje = {"type": "estado", **snap, "camara": estado_camara,
+                       "laser": laser}
             for cliente in [estado.controlador, *list(estado.espectadores)]:
                 if cliente is None or cliente.closed:
                     continue
@@ -570,11 +611,12 @@ async def al_apagar(app):
 
 
 def crear_app(fuente: FuenteWebSocket, token: str, watchdog_ms: int,
-              hilo_camara=None, camaras=None) -> web.Application:
+              hilo_camara=None, camaras=None, hub=None) -> web.Application:
     app = web.Application()
     estado = EstadoServidor(fuente, token)
     estado.hilo_camara = hilo_camara
     estado.camaras_detectadas = list(camaras or [])
+    estado.hub = hub
     app["estado"] = estado
     app["watchdog_ms"] = watchdog_ms
     app.router.add_get("/", manejar_indice)
@@ -610,6 +652,11 @@ def parsear_argumentos() -> argparse.Namespace:
                    help="forzar el índice de webcam (por defecto: auto-detección)")
     p.add_argument("--sin-camara", dest="sin_camara", action="store_true",
                    help="deshabilita el video por completo")
+    p.add_argument("--puerto-esp32", dest="puerto_esp32", default=None,
+                   help="forzar el puerto serie del hub ESP32 (por defecto: "
+                        "detección por PING→PONG; jamás un ttyACM)")
+    p.add_argument("--sin-esp32", dest="sin_esp32", action="store_true",
+                   help="deshabilita el láser por completo (no se abre serie alguno)")
     args = p.parse_args()
     if not (5 <= args.hz <= 30):
         p.error("--hz debe estar entre 5 y 30")
@@ -697,6 +744,25 @@ def main() -> int:
         hilo_camara = modulo_camara.HiloCamara(indice_inicial)
         hilo_camara.start()
 
+    # --- Hub ESP32 del láser: arranque tolerante (patrón cámara) ---
+    # El hilo conecta en segundo plano con backoff propio: si el ESP32 no
+    # está, el control sigue intacto y la telemetría dice por qué. Arrancarlo
+    # aquí solapa su reset por DTR (~2 s) con el preflight y la conexión del
+    # brazo. Arranca sin nadie pidiendo láser: todo queda OFF por diseño.
+    hub = None
+    if args.sin_esp32:
+        print("[laser] Láser deshabilitado (--sin-esp32).")
+    else:
+        try:
+            hub = esp32_hub.HiloEsp32(puerto=args.puerto_esp32)
+            hub.start()
+            print("[laser] Hub ESP32 iniciado (conecta en segundo plano; sin "
+                  "ESP32 el control sigue y el láser queda sin conexión).")
+        except Exception as e:
+            hub = None
+            print(f"[laser] No se pudo iniciar el hub ({type(e).__name__}: {e}); "
+                  "el láser queda deshabilitado, el control sigue.")
+
     try:
         puerto = resolver_puerto()
     except RuntimeError as e:
@@ -734,24 +800,32 @@ def main() -> int:
         limpiar_conexion_fallida(brazo)
         return 1
 
-    fuente = FuenteWebSocket(paso=args.paso, watchdog_ms=args.watchdog_ms)
-    app = crear_app(fuente, token, args.watchdog_ms,
-                    hilo_camara=hilo_camara, camaras=camaras_detectadas)
-    estado: EstadoServidor = app["estado"]
-
-    def correr_control():
-        try:
-            bucle_control(brazo, fuente, hz=args.hz, mostrar_display=False)
-        except BaseException as e:
-            estado.excepcion_control.append(e)
-            traceback.print_exc()
-        finally:
-            estado.control_terminado.set()
-
-    hilo = threading.Thread(target=correr_control, name="control")
-
+    # Desde aquí el brazo ya está CONECTADO (torque activo): todo lo que
+    # sigue va dentro del try cuyo finally desconecta. Un Ctrl+C o un fallo
+    # al crear la app/el hilo no puede dejar el brazo rígido sin la
+    # ceremonia de apagado.
     codigo_salida = 0
+    fuente = None
+    hilo = None
+    estado = None
     try:
+        fuente = FuenteWebSocket(paso=args.paso, watchdog_ms=args.watchdog_ms)
+        app = crear_app(fuente, token, args.watchdog_ms,
+                        hilo_camara=hilo_camara, camaras=camaras_detectadas,
+                        hub=hub)
+        estado: EstadoServidor = app["estado"]
+
+        def correr_control():
+            try:
+                bucle_control(brazo, fuente, hz=args.hz, mostrar_display=False,
+                              hub=hub)
+            except BaseException as e:
+                estado.excepcion_control.append(e)
+                traceback.print_exc()
+            finally:
+                estado.control_terminado.set()
+
+        hilo = threading.Thread(target=correr_control, name="control")
         print("Conectado. Torque ACTIVO; objetivo inicial = posición actual (sin salto).")
         hilo.start()
         print(f"Servidor en http://{args.host}:{args.puerto}/   (WebSocket en /ws)")
@@ -774,11 +848,26 @@ def main() -> int:
         except (ValueError, OSError):
             pass
         print("\nApagando: deteniendo el bucle de control...")
-        fuente.pedir_salir()
-        hilo.join(timeout=5.0)
-        if hilo.is_alive():
-            print("AVISO: el hilo de control no terminó a tiempo; se desconecta igual.")
-        if estado.excepcion_control:
+        # OJO: el hilo puede no haber llegado a arrancar (Ctrl+C o fallo en
+        # la ventana de creación): join() sobre un hilo no arrancado lanza
+        # RuntimeError y ABORTARÍA toda esta limpieza — el brazo se quedaría
+        # conectado y con torque. Por eso se comprueba is_alive() primero.
+        if fuente is not None:
+            fuente.pedir_salir()
+        if hilo is not None and hilo.is_alive():
+            hilo.join(timeout=5.0)
+            if hilo.is_alive():
+                print("AVISO: el hilo de control no terminó a tiempo; "
+                      "se desconecta igual.")
+        # Apagado ORDENADO del láser ANTES de la ceremonia del brazo: el
+        # bucle ya mandó set_laser(False) al salir; detener()+join() hace
+        # que el STOP salga por el cable antes de morir el proceso (si el
+        # join vence, el watchdog de 1 s del ESP32 apaga igual — es la
+        # última línea de defensa, no la primera).
+        if hub is not None:
+            hub.detener()
+            hub.join(timeout=1.0)
+        if estado is not None and estado.excepcion_control:
             codigo_salida = 1
             e = estado.excepcion_control[0]
             print(f"El bucle de control terminó con error: {type(e).__name__}: {e}")
@@ -803,7 +892,7 @@ def main() -> int:
             signal.signal(signal.SIGINT, signal.SIG_DFL)
         except (ValueError, OSError):
             pass
-        if hilo.is_alive():
+        if hilo is not None and hilo.is_alive():
             print("El hilo de control sigue atascado: salida forzada.")
             print("Si el brazo quedó rígido: sosténlo y corta el 12V.")
             os._exit(codigo_salida or 1)

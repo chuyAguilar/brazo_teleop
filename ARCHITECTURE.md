@@ -123,12 +123,13 @@ flowchart TD
         web["web/index.html<br/>panel del navegador"]
     end
 
-    subgraph HUB["Hub ESP32 (láser) — el núcleo ya decide (paso 2); servidor lo cablea en el paso 4"]
+    subgraph HUB["Hub ESP32 (láser) — cableado completo (paso 4); falta el botón de la página (paso 5)"]
         hubmod["esp32_hub.py<br/>HiloEsp32 (serial aislado)"]
         cfge["config_esp32.py<br/>constantes del hub"]
         hubmod --> cfge
     end
     nuc -. "set_laser(deseo AND no-paro)<br/>cada tick (hub opcional)" .-> hubmod
+    srv -->|"crea el hub, telemetría<br/>y apagado ordenado"| hubmod
 
     v1 --> nuc
     v1 --> brz
@@ -212,13 +213,13 @@ núcleo (`config_ws.py:1-5`).
 | `esp32_hub.py` | `HiloEsp32`: dueño exclusivo del serie del ESP32, patrón `HiloCamara` | API no bloqueante `set_laser/estado/detener` (`:140-155`), detección por PING→PONG (`:369`), heartbeat = estado deseado (`:254`), silencio→desconexión (`:260`) |
 | `esp32/hub_salidas/hub_salidas.ino` (fuera del repo, junto al proyecto) | Firmware Fase 0 (validado en hardware): watchdog 1 s, latch TRIPPED, todo LOW en reset | contrato serie FIJO (BRIEF_Fase1 §2) — de dos lados |
 
-*Estado: paso 3 de la Fase 1 — el hub existe (`tests/test_esp32.py`),
-`bucle_control` DECIDE el láser (`Comando.laser`, parámetro `hub=`,
-`set_laser(deseo AND no-paro)` cada tick — ADR-019, `tests/test_v2.py`
-D01-D06) y `FuenteWebSocket` lleva la INTENCIÓN con limpiezas hombre-muerto
-(`_laser_pedido` — `tests/test_ws.py` L01-L08). Falta: cableado en el
-servidor (mensaje "laser", `HiloEsp32` real, telemetría, `--sin-esp32`) —
-paso 4.*
+*Estado: paso 4 de la Fase 1 — cadena completa cableada SIN hardware aún:
+hub (`tests/test_esp32.py` E01-22), decisión en `bucle_control` (ADR-019,
+`tests/test_v2.py` D01-06), intención en `FuenteWebSocket`
+(`tests/test_ws.py` L01-09) y servidor (mensaje `"laser"` solo-controlador,
+telemetría real en el broadcast, `--sin-esp32`, apagado ordenado — ADR-020,
+`tests/test_ws.py` S01-06, incluida la cadena clic-WS→serial simulado).
+Faltan: botón en la página (paso 5) y validación en hardware (paso 6).*
 
 ---
 
@@ -278,10 +279,11 @@ el brazo no dé un tirón hacia el objetivo previo al paro (`nucleo.py:400-382`)
 
 ---
 
-## 6. El servidor: modelo de tres hilos
+## 6. El servidor: modelo de cuatro hilos
 
-En modo servidor conviven tres hilos que casi no se hablan. Esa separación es la
-clave de que la red o la cámara nunca puedan colgar el brazo a media orden.
+En modo servidor conviven cuatro hilos que casi no se hablan. Esa separación es
+la clave de que la red, la cámara o el láser nunca puedan colgar el brazo a
+media orden.
 
 ```mermaid
 flowchart LR
@@ -297,26 +299,33 @@ flowchart LR
         subgraph CAMT["Hilo de CÁMARA (daemon)"]
             capt["read() → JPEG"]
         end
+        subgraph HUBT["Hilo del HUB ESP32 (daemon)"]
+            hubt["HiloEsp32: heartbeat 5 Hz<br/>ÚNICO que toca el serie del ESP32"]
+        end
         buf[("FuenteWebSocket<br/>buffer con lock")]
         fbuf[("buffer último JPEG<br/>con lock")]
     end
 
-    wsh -->|"set_control / paro / ping"| buf
+    wsh -->|"set_control / paro / ping /<br/>set_laser_pedido (solo controlador)"| buf
     buf -->|"sondear()"| loop
     loop -->|"enviar()"| serie[("bus serie Feetech")]
+    loop -->|"set_laser(deseo AND no-paro)<br/>cada tick"| hubt
+    hubt -->|"LASER 1 ON/OFF + STATUS"| esp[("serie del ESP32<br/>(ttyUSB, CP2102)")]
     loop -->|"guarda estado"| buf
     buf -->|"instantanea()"| wsh
+    hubt -->|"estado() (telemetría)"| wsh
     capt --> fbuf
     httph -->|"lee frame"| fbuf
 ```
 
 El arranque de los dos hilos principales está en `main()`
-(`servidor_ws.py:742-763`):
+(`servidor_ws.py:802-824`):
 
 ```python
-def correr_control():                                  # servidor_ws.py:742
+def correr_control():                                  # servidor_ws.py:802
     try:
-        bucle_control(brazo, fuente, hz=args.hz, mostrar_display=False)
+        bucle_control(brazo, fuente, hz=args.hz, mostrar_display=False,
+                      hub=hub)
     ...
 hilo = threading.Thread(target=correr_control, name="control")
 ...

@@ -54,10 +54,11 @@ PASADAS = []
 class Entorno:
     """Servidor + hilo de control reales sobre el robot stub."""
 
-    def __init__(self, watchdog_ms=250, hz=50.0, prepara=None):
+    def __init__(self, watchdog_ms=250, hz=50.0, prepara=None, hub=None):
         self.watchdog_ms = watchdog_ms
         self.hz = hz
         self.prepara = prepara
+        self.hub = hub                     # HubFalso o HiloEsp32 (opcional)
         _puerto_actual[0] += 1
         self.puerto = _puerto_actual[0]
         self.url = f"ws://{HOST}:{self.puerto}/ws"
@@ -74,7 +75,8 @@ class Entorno:
         self.brazo = modulo_brazo.BrazoFollower("puerto-falso")
         self.brazo.conectar()
         self.fuente = FuenteWebSocket(paso=1.0, watchdog_ms=self.watchdog_ms)
-        self.app = servidor_ws.crear_app(self.fuente, TOKEN, self.watchdog_ms)
+        self.app = servidor_ws.crear_app(self.fuente, TOKEN, self.watchdog_ms,
+                                         hub=self.hub)
         self.estado_srv = self.app["estado"]
 
         self.runner = web.AppRunner(self.app)
@@ -88,7 +90,7 @@ class Entorno:
         def correr():
             try:
                 bucle_control(self.brazo, self.fuente, hz=self.hz,
-                              mostrar_display=False)
+                              mostrar_display=False, hub=self.hub)
             except BaseException as e:
                 self.excepciones.append(e)
             finally:
@@ -662,13 +664,19 @@ async def l09():
 
 
 class HubFalso:
-    """Doble mínimo del HiloEsp32: registra cada set_laser en orden."""
+    """Doble mínimo del HiloEsp32: registra cada set_laser en orden y sirve
+    telemetría configurable para el broadcast del servidor."""
 
     def __init__(self):
         self.llamadas = []
+        # (conectado, laser_confirmado, watchdog_esp32, detalle)
+        self.telemetria = (True, False, "OK", "hub falso de prueba")
 
     def set_laser(self, encendido):
         self.llamadas.append(encendido)
+
+    def estado(self):
+        return self.telemetria
 
 
 class ControlConHub:
@@ -765,10 +773,367 @@ async def l07():
         f"salir debía dejar OFF como última palabra: {ctl.hub.llamadas[-5:]}"
 
 
+# ---------------------------------------------------------------------------
+# S) láser (Fase 1, paso 4): el SERVIDOR cableado — mensaje "laser", roles,
+#    telemetría en el broadcast y cadena completa hasta el serial simulado
+# ---------------------------------------------------------------------------
+
+async def esperar_cond(ws, cond, timeout=3.0):
+    """Espera `cond()` manteniendo vivo al controlador (pings por el WS)."""
+    fin = time.monotonic() + timeout
+    while time.monotonic() < fin:
+        await ws.send_json({"type": "ping"})
+        if cond():
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def drenar_hasta(ws, condicion, timeout=3.0):
+    """Lee mensajes del WS hasta uno que cumpla la condición (o timeout)."""
+    fin = time.monotonic() + timeout
+    while time.monotonic() < fin:
+        restante = fin - time.monotonic()
+        try:
+            msg = await ws.receive(timeout=max(0.05, restante))
+        except asyncio.TimeoutError:
+            return None
+        if msg.type != aiohttp.WSMsgType.TEXT:
+            return None
+        datos = json.loads(msg.data)
+        if condicion(datos):
+            return datos
+    return None
+
+
+@caso("S01 un espectador NO puede encender el láser (solo lectura); su PARO sí vale")
+async def s01():
+    hub = HubFalso()
+    async with Entorno(hub=hub) as env, aiohttp.ClientSession() as s:
+        ws_ctrl, b1 = await conectar(s, env, query_token=TOKEN)
+        assert b1["rol"] == "controlador"
+        ws_esp, b2 = await conectar(s, env, query_token=TOKEN)
+        assert b2["rol"] == "espectador"
+        await ws_esp.send_json({"type": "laser", "active": True})
+        err = await drenar_hasta(ws_esp, lambda d: d.get("type") == "error")
+        assert err and "solo lectura" in err["msg"], err
+        # el hub jamás vio un True (el bucle reafirma False constantemente)
+        await latir(ws_ctrl, 4)
+        assert True not in hub.llamadas, "el espectador encendió el láser"
+        await ws_ctrl.close()
+        await ws_esp.close()
+
+
+@caso("S02 validación estricta del mensaje laser: solo bool JSON llega al hub")
+async def s02():
+    hub = HubFalso()
+    async with Entorno(hub=hub) as env, aiohttp.ClientSession() as s:
+        ws, _ = await conectar(s, env, query_token=TOKEN)
+        for basura in ("true", 1, None, "ON"):
+            await ws.send_json({"type": "laser", "active": basura})
+            err = await drenar_hasta(ws, lambda d: d.get("type") == "error")
+            assert err and "booleano" in err["msg"], (basura, err)
+        # Dar varios TICKS del bucle antes de mirar el hub: si el handler
+        # mandara el error PERO latcheara igual la intención, el True solo
+        # aparecería en el tick siguiente (assert inmediato = falso verde).
+        await latir(ws, 5)
+        assert True not in hub.llamadas, "una basura truthy encendió el láser"
+        await ws.send_json({"type": "laser", "active": True})
+        assert await esperar_cond(ws, lambda: True in hub.llamadas), \
+            "el bool legítimo nunca llegó al hub"
+        await ws.send_json({"type": "laser", "active": False})
+        assert await esperar_cond(
+            ws, lambda: hub.llamadas and hub.llamadas[-1] is False), \
+            "el OFF legítimo no llegó"
+        await ws.close()
+
+
+@caso("S03 sin hub: el mensaje laser responde 'deshabilitado' y nada explota")
+async def s03():
+    async with Entorno() as env, aiohttp.ClientSession() as s:  # hub=None
+        ws, bienvenida = await conectar(s, env, query_token=TOKEN)
+        assert bienvenida["laser_disponible"] is False
+        await ws.send_json({"type": "laser", "active": True})
+        err = await drenar_hasta(ws, lambda d: d.get("type") == "error")
+        assert err and "deshabilitado" in err["msg"], err
+        estado = await esperar_estado(ws)
+        assert estado and estado.get("laser") is None, estado.get("laser")
+        await ws.close()
+
+
+@caso("S04 telemetría: el broadcast trae el estado REAL del hub (no la intención)")
+async def s04():
+    hub = HubFalso()
+    hub.telemetria = (True, True, "OK", "láser confirmado ON")
+    async with Entorno(hub=hub) as env, aiohttp.ClientSession() as s:
+        ws, bienvenida = await conectar(s, env, query_token=TOKEN)
+        assert bienvenida["laser_disponible"] is True
+        estado = await esperar_estado(ws, condicion=lambda d: d.get("laser"))
+        assert estado, "el broadcast nunca trajo laser"
+        laser = estado["laser"]
+        assert laser == {"conectado": True, "encendido": True,
+                         "watchdog": "OK", "detalle": "láser confirmado ON"}, laser
+        # el hub se cae -> la telemetría lo refleja tal cual
+        hub.telemetria = (False, False, None, "sin respuesta del ESP32")
+        estado = await esperar_estado(
+            ws, condicion=lambda d: d.get("laser", {}).get("conectado") is False)
+        assert estado and estado["laser"]["encendido"] is False
+        await ws.close()
+
+
+@caso("S05 E2E por sockets: paro de espectador apaga; el rearme NO re-enciende")
+async def s05():
+    hub = HubFalso()
+    async with Entorno(hub=hub) as env, aiohttp.ClientSession() as s:
+        ws, _ = await conectar(s, env, query_token=TOKEN)
+        ws_esp, _ = await conectar(s, env, query_token=TOKEN)
+
+        await ws.send_json({"type": "laser", "active": True})
+        assert await esperar_cond(ws, lambda: hub.llamadas
+                                  and hub.llamadas[-1] is True), "no encendió"
+
+        await ws_esp.send_json({"type": "paro"})  # espectador, OTRA conexión
+        assert await esperar_cond(ws, lambda: hub.llamadas
+                                  and hub.llamadas[-1] is False), \
+            "el paro del espectador no apagó el láser"
+        assert await esperar_cond(
+            ws, lambda: (env.fuente.instantanea() or {}).get("paro") is True), \
+            "el núcleo no entró en paro"
+
+        # ORDEN EN VUELO: un láser-ON del controlador que cruza el paro ajeno
+        # (el handler lo acepta; el núcleo lo mantiene apagado por el AND).
+        # Sin el borrado de pedir_rearmar(), esta intención latcheada
+        # encendería el láser al rearmar — este envío es lo que hace que el
+        # bloque post-rearme de abajo pruebe DE VERDAD ese borrado.
+        await ws.send_json({"type": "laser", "active": True})
+        await latir(ws, 4)
+        assert hub.llamadas[-1] is False, \
+            "el AND del núcleo debía mantener el láser apagado durante el paro"
+
+        await ws.send_json({"type": "rearmar"})
+        assert await esperar_cond(
+            ws, lambda: (env.fuente.instantanea() or {}).get("paro") is False), \
+            "no rearmó"
+        marca = len(hub.llamadas)
+        fin = time.monotonic() + 0.4
+        while time.monotonic() < fin:   # latir sin pedir láser
+            await ws.send_json({"type": "ping"})
+            await asyncio.sleep(0.03)
+        nuevas = hub.llamadas[marca:]
+        assert nuevas and True not in nuevas, \
+            f"el láser revivió tras el rearme sin orden fresca: {nuevas[:8]}"
+
+        await ws.send_json({"type": "laser", "active": True})  # orden fresca
+        assert await esperar_cond(ws, lambda: hub.llamadas
+                                  and hub.llamadas[-1] is True), \
+            "la orden fresca posterior al rearme no encendió"
+        await ws.close()
+        await ws_esp.close()
+    assert hub.llamadas[-1] is False, "salir debía dejar OFF como última palabra"
+
+
+@caso("S06 cadena COMPLETA hasta el cable: clic en WS → 'LASER 1 ON' en el serial")
+async def s06():
+    import esp32_hub
+    import stub_serial
+
+    DEV_WS = os.path.join(SCRATCH, "fake-dev-esp-ws")
+    BYID_WS = os.path.join(SCRATCH, "fake-byid-esp-ws")  # vacío: barrido ttyUSB
+    os.makedirs(DEV_WS, exist_ok=True)
+    os.makedirs(BYID_WS, exist_ok=True)
+    ruta_usb = os.path.join(DEV_WS, "ttyUSB0")
+    if not os.path.exists(ruta_usb):
+        open(ruta_usb, "w").close()
+
+    originales = {n: getattr(esp32_hub, n) for n in (
+        "RUTA_BY_ID", "RUTA_DEV", "_importar_serial", "ESP32_ESPERA_POST_OPEN_S",
+        "ESP32_ESPERA_PONG_S", "ESP32_PING_INTENTOS", "ESP32_REINTENTO_S",
+        "ESP32_HEARTBEAT_HZ", "ESP32_STATUS_CADA_S", "ESP32_TIMEOUT_LECTURA_S")}
+    esp32_hub.RUTA_BY_ID = BYID_WS
+    esp32_hub.RUTA_DEV = DEV_WS
+    esp32_hub._importar_serial = lambda: (stub_serial, "")
+    esp32_hub.ESP32_ESPERA_POST_OPEN_S = 0.15
+    esp32_hub.ESP32_ESPERA_PONG_S = 0.12
+    esp32_hub.ESP32_PING_INTENTOS = 2
+    esp32_hub.ESP32_REINTENTO_S = 0.15
+    esp32_hub.ESP32_HEARTBEAT_HZ = 10.0
+    esp32_hub.ESP32_STATUS_CADA_S = 0.2
+    esp32_hub.ESP32_TIMEOUT_LECTURA_S = 0.05
+
+    hub = esp32_hub.HiloEsp32()
+    try:
+        def prepara(st):
+            st["esp_puertos"][ruta_usb] = {"responde": True}
+
+        async with Entorno(hub=hub, prepara=prepara) as env, \
+                aiohttp.ClientSession() as s:
+            hub.start()  # tras el reset() del Entorno, con el puerto ya creado
+            st = env.st
+            ws, _ = await conectar(s, env, query_token=TOKEN)
+            assert await esperar_cond(ws, lambda: hub.estado()[0], timeout=5.0), \
+                f"el hub no conectó con el ESP32 simulado: {hub.estado()[3]}"
+
+            def escribio(texto):
+                return any(texto in x for (_, _, x) in st["esp_escrituras"])
+
+            await ws.send_json({"type": "laser", "active": True})
+            assert await esperar_cond(ws, lambda: escribio("LASER 1 ON")), \
+                "el clic del navegador nunca llegó como 'LASER 1 ON' al serial"
+            # Telemetría real de vuelta (el STATUS del firmware confirma ON).
+            # OJO: se espera LATIENDO — con esperar_estado a secas vencería el
+            # watchdog (250 ms) y el láser se apagaría solo en pleno test,
+            # dejando vacuo el bloque del OFF de más abajo.
+            ultimo = {}
+
+            async def leer_estado():
+                msg = await ws.receive(timeout=0.15)
+                if msg.type == aiohttp.WSMsgType.TEXT:
+                    d = json.loads(msg.data)
+                    if d.get("type") == "estado":
+                        ultimo.update(d)
+
+            fin = time.monotonic() + 3.0
+            while time.monotonic() < fin:
+                await ws.send_json({"type": "ping"})
+                try:
+                    await leer_estado()
+                except asyncio.TimeoutError:
+                    pass
+                if (ultimo.get("laser") or {}).get("encendido"):
+                    break
+            assert (ultimo.get("laser") or {}).get("encendido"), \
+                f"la telemetría nunca confirmó el ON del firmware: {ultimo.get('laser')}"
+
+            # Con el controlador VIVO, el láser sigue encendido (ningún OFF
+            # espurio): así el bloque siguiente prueba el camino WS→serial.
+            st["esp_escrituras"].clear()
+            await latir(ws, 5)
+            assert not escribio("LASER 1 OFF"), \
+                "se apagó solo con el controlador latiendo (¿watchdog?)"
+
+            st["esp_escrituras"].clear()
+            await ws.send_json({"type": "laser", "active": False})
+            assert await esperar_cond(ws, lambda: escribio("LASER 1 OFF")), \
+                "el OFF nunca llegó al serial"
+            await latir(ws, 5)
+            ons_tardios = [x for (_, _, x) in st["esp_escrituras"][-5:]
+                           if "LASER 1 ON" in x]
+            assert not ons_tardios, f"siguió mandando ON tras el OFF: {ons_tardios}"
+            await ws.close()
+    finally:
+        hub.detener()
+        hub.join(timeout=2.0)
+        for n, v in originales.items():
+            setattr(esp32_hub, n, v)
+    # el apagado ordenado dejó salir el STOP por el cable
+    ultimas = [x for (_, _, x) in stub_state.state["esp_escrituras"][-4:]]
+    assert any("STOP" in x for x in ultimas), \
+        f"detener()+join() debía mandar STOP al final: {ultimas}"
+
+
+@caso("S07 hombre-muerto E2E (BRIEF §6.2-3): callar o cerrar con el láser ENCENDIDO lo apaga")
+async def s07():
+    # (a) el controlador CALLA con el socket abierto (red del operador
+    # muerta): el watchdog debe apagar el láser, y al volver a latir NO se
+    # re-enciende sin orden fresca.
+    hub = HubFalso()
+    async with Entorno(hub=hub, watchdog_ms=250) as env, aiohttp.ClientSession() as s:
+        ws, _ = await conectar(s, env, query_token=TOKEN)
+        await ws.send_json({"type": "laser", "active": True})
+        assert await esperar_cond(ws, lambda: hub.llamadas
+                                  and hub.llamadas[-1] is True), "no encendió"
+        await asyncio.sleep(0.6)          # deja de latir (socket ABIERTO)
+        assert hub.llamadas[-1] is False, \
+            f"el watchdog no apagó el láser: {hub.llamadas[-4:]}"
+        marca = len(hub.llamadas)
+        await latir(ws, 6)                # vuelve a latir, sin pedir láser
+        assert True not in hub.llamadas[marca:], \
+            "el láser revivió al recuperarse el watchdog, sin orden fresca"
+        await ws.close()
+
+    # (b) el controlador CIERRA la pestaña con el láser encendido: se apaga,
+    # y el controlador NUEVO no hereda la intención.
+    hub = HubFalso()
+    async with Entorno(hub=hub) as env, aiohttp.ClientSession() as s:
+        ws, b = await conectar(s, env, query_token=TOKEN)
+        assert b["rol"] == "controlador"
+        await ws.send_json({"type": "laser", "active": True})
+        assert await esperar_cond(ws, lambda: hub.llamadas
+                                  and hub.llamadas[-1] is True), "no encendió"
+        await ws.close()
+        await asyncio.sleep(0.2)
+        assert hub.llamadas[-1] is False, "cerrar la pestaña no apagó el láser"
+        ws2, b2 = await conectar(s, env, query_token=TOKEN)
+        assert b2["rol"] == "controlador", "el nuevo cliente debía tomar el rol"
+        marca = len(hub.llamadas)
+        await latir(ws2, 6)
+        assert True not in hub.llamadas[marca:], \
+            "el controlador NUEVO heredó el láser del anterior"
+        await ws2.close()
+
+
+@caso("S08 identidad: un WS que perdió el rol no manda (ni láser, ni control, ni watchdog)")
+async def s08():
+    # Simula de forma determinista la carrera del relevo: el WS de A sigue
+    # abierto pero estado.controlador ya apunta a otro (aiohttp lo permite
+    # cuando A se marca cerrado por heartbeat mientras un frame suyo viaja).
+    hub = HubFalso()
+    async with Entorno(hub=hub) as env, aiohttp.ClientSession() as s:
+        ws_a, ba = await conectar(s, env, query_token=TOKEN)
+        assert ba["rol"] == "controlador"
+        ws_b, bb = await conectar(s, env, query_token=TOKEN)
+        assert bb["rol"] == "espectador"
+        # relevo: B pasa a ser el controlador registrado (A conserva su rol
+        # LOCAL "controlador" dentro de su handler)
+        env.estado_srv.controlador = ws_b
+        env.estado_srv.espectadores.discard(ws_b)
+        env.fuente.controlador_conectado()
+
+        await ws_a.send_json({"type": "laser", "active": True})
+        err = await drenar_hasta(ws_a, lambda d: d.get("type") == "error")
+        assert err, "el WS sin rol debía recibir un error"
+        await latir(ws_b, 6)
+        assert True not in hub.llamadas, \
+            f"un frame del controlador VIEJO encendió el láser: {hub.llamadas[:6]}"
+
+        # tampoco puede mover el brazo ni mantener vivo el watchdog
+        await ws_a.send_json({"type": "control", "motor": "shoulder_pan",
+                              "dir": 1, "active": True})
+        await drenar_hasta(ws_a, lambda d: d.get("type") == "error")
+        antes = env.pos("shoulder_pan")
+        await asyncio.sleep(0.3)          # nadie late: watchdog congela
+        assert abs(env.pos("shoulder_pan") - antes) < 1e-6, \
+            "un frame del controlador VIEJO movió el brazo"
+        await ws_a.close()
+        await ws_b.close()
+
+
+@caso("S09 el PARO de un espectador NO cuenta como latido del controlador")
+async def s09():
+    # Con el controlador muerto en silencio, el paro de un espectador no
+    # debe hacer creer al watchdog que "el controlador volvió a latir".
+    f = FuenteWebSocket(paso=1.0, watchdog_ms=120)
+    f.controlador_conectado()
+    time.sleep(0.2)                        # el controlador calla
+    cmd = f.sondear(ESTADO_NEUTRO)
+    assert any("WATCHDOG" in a for a in cmd.avisos), cmd.avisos
+    f.pedir_paro(es_controlador=False)     # PARO de un espectador
+    cmd = f.sondear(ESTADO_NEUTRO)
+    assert cmd.paro is True, "el paro del espectador debe aceptarse igual"
+    assert not any("recuperado" in a for a in cmd.avisos), \
+        f"falso 'watchdog recuperado' por el paro de un espectador: {cmd.avisos}"
+    # el del CONTROLADOR sí cuenta como actividad suya
+    f.pedir_paro(es_controlador=True)
+    cmd = f.sondear(ESTADO_NEUTRO)
+    assert any("recuperado" in a for a in cmd.avisos), \
+        "el paro del controlador sí debía contar como latido"
+
+
 async def principal():
     for prueba in (w01, w02, w03, w04, w05, w06, w07, w08, w09, w10, w11,
                    w12, w13, w14, w15, w16,
-                   l01, l02, l03, l04, l05, l06, l07, l08, l09):
+                   l01, l02, l03, l04, l05, l06, l07, l08, l09,
+                   s01, s02, s03, s04, s05, s06, s07, s08, s09):
         await prueba()
     print()
     print(f"{len(PASADAS)}/{len(PASADAS) + len(FALLAS)} casos PASS")

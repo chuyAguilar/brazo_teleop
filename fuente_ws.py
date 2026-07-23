@@ -110,14 +110,20 @@ class FuenteWebSocket(FuenteDeComandos):
             self._ultimo_mensaje = time.monotonic()
             self._laser_pedido = bool(activo)
 
-    def pedir_paro(self) -> None:
+    def pedir_paro(self, es_controlador: bool = True) -> None:
         """Paro de emergencia. También suelta todos los controles activos.
 
         Borrar `_laser_pedido` aquí es CRÍTICO: el núcleo obedece cmd.laser
         al instante tras el rearme (ADR-019) — sin este borrado, el láser
-        reviviría SOLO al rearmar. Tras un paro, orden fresca o nada."""
+        reviviría SOLO al rearmar. Tras un paro, orden fresca o nada.
+
+        `es_controlador=False` (paro de un ESPECTADOR, que también se acepta
+        por diseño) no refresca el reloj del hombre-muerto: si el operador
+        murió en silencio, el paro de un tercero no debe hacer creer al
+        watchdog que "el controlador volvió a latir"."""
         with self._lock:
-            self._ultimo_mensaje = time.monotonic()
+            if es_controlador:
+                self._ultimo_mensaje = time.monotonic()
             self._paro = True
             self._activos.clear()
             self._laser_pedido = False
