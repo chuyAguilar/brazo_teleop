@@ -16,8 +16,17 @@ ESP32_BYID_PATRON = "CP2102"
 ESP32_BAUDIOS = 115200
 
 # El watchdog del firmware apaga todo tras 1000 ms sin línea válida: el
-# heartbeat del host debe ir CLARAMENTE más rápido (5x de margen).
+# heartbeat del host debe ir CLARAMENTE más rápido (5x de margen). El código
+# impone un piso de 2 Hz: a 1 Hz exacto el gap real (periodo + jitter) queda
+# >= el watchdog y el láser parpadearía en vez de quedar encendido.
 ESP32_HEARTBEAT_HZ = 5.0
+
+# Frescura de la intención: set_laser(True) caduca si quien decide
+# (bucle_control, que reafirma en cada tick de ~66 ms) deja de llamarlo en
+# este lapso — un decisor muerto o colgado NUNCA deja el láser encendido.
+# Muy por encima del tick y de los reintentos del bus; muy por debajo de un
+# cuelgue real.
+ESP32_DESEO_FRESCURA_S = 2.0
 
 # Índice de la salida del láser en la tabla del firmware ("LASER 1 ...").
 ESP32_INDICE_LASER = 1

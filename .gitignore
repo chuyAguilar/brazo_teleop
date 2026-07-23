@@ -7,3 +7,9 @@ __pycache__/
 
 # Artefactos generados en tiempo de ejecución (no son código fuente)
 rangos_observados.json
+
+# Directorios que las suites de tests/ crean al vuelo (dispositivos falsos,
+# capturas de salida): se regeneran en cada corrida, nunca se versionan.
+tests/fake-*/
+tests/by-id*/
+tests/salidas/

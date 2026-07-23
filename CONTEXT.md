@@ -6,8 +6,8 @@
 > "si tocas X, cuidado con Y" — especialmente pensada para cuando uses la IA para
 > refactorizar sin romper las garantías de seguridad.
 >
-> Todos los valores salen de `config.py` y `config_ws.py`. Si cambian ahí,
-> cambian aquí.
+> Todos los valores salen de `config.py`, `config_ws.py` y `config_esp32.py`.
+> Si cambian ahí, cambian aquí.
 
 ---
 
@@ -133,11 +133,17 @@ giro continuo sin topes (`config.py:95-100`).
 
 | Parámetro | Valor | Qué controla |
 |---|---|---|
+| `ESP32_BYID_PATRON` | "CP2102" | Filtro del by-id que ORDENA candidatos (la identificación final es PING→PONG) |
 | `ESP32_BAUDIOS` | 115200 | Serie del ESP32 (contrato fijo) |
-| `ESP32_HEARTBEAT_HZ` | 5 | Reenvío del estado deseado; **SIEMPRE > 1 Hz** (watchdog del firmware = 1 s) |
+| `ESP32_HEARTBEAT_HZ` | 5 | Reenvío del estado deseado; el código impone piso de **2 Hz** (watchdog del firmware = 1 s) |
+| `ESP32_DESEO_FRESCURA_S` | 2.0 | TTL de `set_laser(True)`: sin reafirmación en este lapso → OFF |
 | `ESP32_INDICE_LASER` | 1 | Salida en la tabla del firmware (`LASER 1 ...`) |
 | `ESP32_ESPERA_POST_OPEN_S` | 2.0 | Abrir el puerto RESETEA el ESP32 (DTR); esperar su arranque |
+| `ESP32_TIMEOUT_LECTURA_S` | 0.2 | Timeout del `readline` del puerto |
+| `ESP32_TIMEOUT_ESCRITURA_S` | 1.0 | Timeout de escritura serie |
 | `ESP32_REINTENTO_S` | 2.0 | Backoff de reconexión |
+| `ESP32_PING_INTENTOS` | 3 | PING→PONG confirmatorios tras abrir |
+| `ESP32_ESPERA_PONG_S` | 0.5 | Ventana de espera del PONG por intento |
 | `ESP32_SILENCIO_MAX_S` | 2.0 | Sin respuestas → tratar como desconexión |
 | `ESP32_STATUS_CADA_S` | 1.0 | Sondeo del estado REAL (telemetría) |
 
@@ -172,17 +178,21 @@ después de cualquier cambio grande.
     el rearme refresca `Goal_Position` antes de reactivar el torque. →
     `nucleo.py:219`, `nucleo.py:330-349`.
 11. **El láser arranca APAGADO siempre** (reset del ESP32 → LOW en `setup()`;
-    `HiloEsp32._laser_deseado` nace `False`) y **nada se reenciende solo**: el
-    host debe re-mandar ON tras cualquier corte. → ADR-017/018,
-    `esp32_hub.py:99-137`.
+    `HiloEsp32._laser_deseado` nace `False`) y **nada se reenciende solo**: la
+    intención se BORRA al desconectar (una reconexión sola nunca re-enciende)
+    y además **caduca** (`ESP32_DESEO_FRESCURA_S`): quien decide debe
+    reafirmar `set_laser(True)` en cada tick. → ADR-017/018,
+    `esp32_hub.py:140-155`.
 12. **El watchdog de 1 s del ESP32 es la ÚLTIMA línea de defensa, no la
     primera**: el hub, ante error o silencio, deja de comandar (no "reintenta
     mantener encendido"). El heartbeat del host es el estado deseado a
-    `ESP32_HEARTBEAT_HZ` (>1 Hz obligatorio). → ADR-018, `esp32_hub.py:168`.
+    `ESP32_HEARTBEAT_HZ` (piso de 2 Hz en código). → ADR-018,
+    `esp32_hub.py:254`.
 13. **`/dev/ttyUSB*` (ESP32) ≠ `/dev/ttyACM*` (brazo)**: el hub jamás abre un
-    `ttyACM`, y solo se queda con un puerto que responda `PONG`. Abrir el
-    serie **resetea el ESP32**: siempre esperar `ESP32_ESPERA_POST_OPEN_S`
-    antes del primer comando. → `esp32_hub.py:60-75,233-287`.
+    `ttyACM` (ni forzado), y solo se queda con un puerto que responda `PONG`.
+    Abrir el serie **resetea el ESP32**: siempre esperar
+    `ESP32_ESPERA_POST_OPEN_S` antes del primer comando. →
+    `esp32_hub.py:289-369`.
 
 ---
 
@@ -201,7 +211,7 @@ después de cualquier cambio grande.
 | El bucle (`bucle_control`) | `nucleo.py:202` | Es compartido por V2 **y** el servidor. Un cambio afecta a ambos. `mostrar_display=False` es el modo servidor (omite solo el bloque ANSI). |
 | Añadir una fuente nueva (p. ej. leader) | nueva clase en su archivo | Implementa `FuenteDeComandos.sondear`; produce solo `Comando`, nunca toques el robot. Heredarás toda la seguridad. → ADR-001. |
 | El firmware del ESP32 o el protocolo serie | `esp32/hub_salidas/hub_salidas.ino` **y** `esp32_hub.py` | Es un CONTRATO de dos lados (BRIEF_Fase1 §2): cambiarlo exige tocar ambos a la par y re-validar en hardware. El watchdog de 1 s y el "todo LOW en reset" del firmware son sagrados. |
-| El hub del ESP32 (`esp32_hub.py`) | `esp32_hub.py`, `config_esp32.py` | Desde fuera SOLO `set_laser()/estado()/detener()` (no bloqueantes). Nada de I/O serie en `bucle_control` ni en el loop de red. `ESP32_HEARTBEAT_HZ` jamás ≤1 Hz. Ante error, el hub CALLA (no reintenta mantener encendido): callar = apagar, por diseño. |
+| El hub del ESP32 (`esp32_hub.py`) | `esp32_hub.py`, `config_esp32.py` | Desde fuera SOLO `set_laser()/estado()/detener()` (no bloqueantes). Nada de I/O serie en `bucle_control` ni en el loop de red. `ESP32_HEARTBEAT_HZ` jamás ≤1 Hz (piso de 2 Hz en código). `set_laser(True)` CADUCA (`ESP32_DESEO_FRESCURA_S`): el decisor reafirma en cada tick, nunca "manda una vez y olvida". Ante error, el hub CALLA (no reintenta mantener encendido): callar = apagar, por diseño. |
 
 ---
 

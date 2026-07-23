@@ -200,18 +200,19 @@ núcleo (`config_ws.py:1-5`).
 |---|---|---|
 | `config_ws.py` | Constantes **solo** de red/cámara | `WATCHDOG_MS` (`:19`), `HEARTBEAT_MS` (`:25`), `WS_HEARTBEAT_S` (`:32`), `CAMARA_*` (`:60-69`) |
 | `camara.py` | Captura de webcam en hilo aislado (detección, buffer JPEG, reintentos) | `HiloCamara` (`:128`), `detectar_camaras()` (`:64`) |
+| `web/index.html` | Panel de teleoperación autocontenido (HTML+CSS+JS, sin dependencias); incluye la fila de cámara de la fase (b): selector, re-escaneo y toggle «ocultar video» | protocolo JSON (`:204-206`), fila de cámara (HTML `:174-181`, JS `:369-478`) |
 
 ### Hub ESP32 (láser — Fase 1; hoy la salida es un LED)
 
 | Archivo | Responsabilidad | Puntos clave |
 |---|---|---|
-| `config_esp32.py` | Constantes del hub (baudios, heartbeat, timeouts, espera post-open) | heartbeat **> 1 Hz** obligatorio (watchdog del firmware = 1 s) |
-| `esp32_hub.py` | `HiloEsp32`: dueño exclusivo del serie del ESP32, patrón `HiloCamara` | API no bloqueante `set_laser/estado/detener` (`:126-137`), detección por PING→PONG (`:233`), heartbeat = estado deseado (`:168`), silencio→desconexión (`:208`) |
+| `config_esp32.py` | Constantes del hub (baudios, heartbeat, TTL de la intención, timeouts, espera post-open) | heartbeat con piso de **2 Hz** en código (watchdog del firmware = 1 s); `ESP32_DESEO_FRESCURA_S` = caducidad de `set_laser(True)` |
+| `esp32_hub.py` | `HiloEsp32`: dueño exclusivo del serie del ESP32, patrón `HiloCamara` | API no bloqueante `set_laser/estado/detener` (`:140-155`), detección por PING→PONG (`:369`), heartbeat = estado deseado (`:254`), silencio→desconexión (`:260`) |
 | `esp32/hub_salidas/hub_salidas.ino` (fuera del repo, junto al proyecto) | Firmware Fase 0 (validado en hardware): watchdog 1 s, latch TRIPPED, todo LOW en reset | contrato serie FIJO (BRIEF_Fase1 §2) — de dos lados |
 
 *Estado: paso 1 de la Fase 1 — el hub existe y está probado con serial
-simulado; se cablea a `bucle_control`/servidor en los pasos 2-4.*
-| `web/index.html` | Panel de teleoperación autocontenido (HTML+CSS+JS, sin dependencias); incluye la fila de cámara de la fase (b): selector, re-escaneo y toggle «ocultar video» | protocolo JSON (`:204-206`), fila de cámara (HTML `:174-181`, JS `:369-478`) |
+simulado (`tests/test_esp32.py`); se cablea a `bucle_control`/servidor en
+los pasos 2-4.*
 
 ---
 
@@ -562,5 +563,12 @@ brazo_teleop/
 ├── servidor_ws.py       servidor HTTP+WS (control + red + cámara)
 ├── cliente_prueba.py    cliente de consola de prueba
 ├── web/index.html       panel de teleoperación (navegador)
+├── tests/               suites de regresión (sin hardware; ver README)
+│   ├── stubs/           dobles: lerobot, cv2, scservo_sdk, stub_serial (ESP32)
+│   ├── test_v1.py       19 escenarios · monitor V1
+│   ├── test_v2.py       34 casos · núcleo + teclado
+│   ├── test_ws.py       16 casos · servidor WS (sockets reales)
+│   ├── test_camara.py   15 casos · cámara + MJPEG
+│   └── test_esp32.py    22 casos · hub ESP32 (serial simulado)
 └── rangos_observados.json   generado por V1 (mín/máx real por articulación)
 ```

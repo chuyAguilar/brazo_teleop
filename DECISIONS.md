@@ -415,28 +415,39 @@ colgaría el lazo de 15 Hz (disparando watchdogs) y dentro del loop de red
 bloquearía a los clientes. Mismo problema ya resuelto para la cámara.
 
 **Decisión.** `esp32_hub.HiloEsp32` (patrón `HiloCamara`): hilo `daemon`,
-dueño exclusivo del puerto, API no bloqueante bajo lock
-(`set_laser()/estado()/detener()`, `esp32_hub.py:126-137`), toda excepción
+dueño exclusivo del puerto (`Serial(..., exclusive=True)` — dos procesos
+jamás comparten el ESP32), API no bloqueante bajo lock
+(`set_laser()/estado()/detener()`, `esp32_hub.py:140-155`), toda excepción
 muere dentro. El bucle reenvía el **estado deseado** (`LASER 1 ON|OFF`) a
-`ESP32_HEARTBEAT_HZ` (5 Hz): **ese comando es el heartbeat** del watchdog
-del ESP32 — no hay un canal de "keepalive" aparte que pudiera mantener vivo
-un estado no deseado. La telemetría (`laser_confirmado`, watchdog) sale del
-`STATUS` **real** del firmware (1 Hz), no del deseo. El puerto se identifica
-**por protocolo** (PING→PONG probando candidatos, `esp32_hub.py:233`): el
-by-id CP2102 solo ordena candidatos (los clones comparten serial de fábrica)
-y jamás se toca un `ttyACM` (familia del brazo). Ante error de I/O **o
-silencio total** (>2 s sin respuestas, `esp32_hub.py:208`), el hub cierra y
-**no comanda nada** durante el backoff: el watchdog del ESP32 apaga.
+`ESP32_HEARTBEAT_HZ` (5 Hz, con piso de 2 Hz en código): **ese comando es el
+heartbeat** del watchdog del ESP32 — no hay un canal de "keepalive" aparte
+que pudiera mantener vivo un estado no deseado. La intención `set_laser(True)`
+**caduca** (`ESP32_DESEO_FRESCURA_S` = 2 s): quien decide debe reafirmarla en
+cada tick, así un decisor muerto nunca deja el láser encendido; y se **borra
+al desconectar** — una reconexión sola jamás re-enciende. La telemetría
+(`laser_confirmado`, watchdog) sale del `STATUS` **real** del firmware
+(1 Hz), no del deseo; tras conectar se manda un `STATUS` **antes** del primer
+mando (el TRIPPED visto ahí es el auto-disparo esperado del reset por DTR, no
+se alarma; la alarma "se DISPARÓ EN SESIÓN" queda para disparos posteriores).
+El puerto se identifica **por protocolo** (PING→PONG probando candidatos,
+`esp32_hub.py:369`): el by-id CP2102 solo ordena candidatos (los clones
+comparten serial de fábrica) y jamás se toca un `ttyACM` (familia del brazo).
+Ante error de I/O **o silencio total** (>2 s sin respuestas,
+`esp32_hub.py:260`), el hub cierra y **no comanda nada** durante el backoff:
+el watchdog del ESP32 apaga.
 
 **Consecuencias.**
 - ✅ Un ESP32 desconectado/colgado jamás afecta al control del brazo.
 - ✅ La reacción a cualquier duda es *callar* — que es exactamente lo que el
   firmware interpreta como "apágalo todo". Fail-safe compuesto.
-- ✅ Al reconectar, el hub re-manda el estado deseado vigente (no "recuerda"
-  el ESP32: el latch TRIPPED se limpia con el primer mando, por contrato).
+- ✅ Tras una reconexión el láser queda APAGADO hasta que el decisor reafirme
+  la intención (el latch TRIPPED se limpia con el primer mando, por
+  contrato, pero ese primer mando siempre es OFF).
 - ⚠️ El disparo del watchdog del ESP32 es transitorio en telemetría (el
   propio mando lo limpia): la evidencia estable es el aviso en consola
   (`esp32_hub.py:_procesar_linea`).
+- ⚠️ El decisor debe llamar `set_laser(True)` en CADA tick mientras quiera el
+  láser encendido; "mandar una vez y olvidarse" produce apagado a los 2 s.
 
 ---
 

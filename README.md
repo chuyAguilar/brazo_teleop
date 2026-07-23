@@ -7,7 +7,8 @@ Control del brazo follower, construido por capas validadas:
 - **Servidor WebSocket — fase (a): VALIDADA en hardware (2026-07-17)**, watchdog incluido.
 - **Página web — fase (b): VALIDADA en hardware**, en producción por el **túnel Cloudflare (paso 5, validado: se controla desde el celular con datos móviles)**.
 - **Cámara (paso 4) — fase (a): VALIDADA en hardware (Jetson).** Video MJPEG de la webcam en la misma página, auto-detección y control simultáneo confirmados.
-- **Cámara — fase (b), esta entrega: pendiente de primera prueba en la Jetson.** Selector de cámara, re-escaneo y toggle «ocultar video» en la página (solo cambia `web/index.html`; el servidor no se tocó).
+- **Cámara — fase (b): en producción en la Jetson.** Selector de cámara, re-escaneo y toggle «ocultar video» en la página (solo cambió `web/index.html`; el servidor no se tocó).
+- **Fase 1 (láser por hub ESP32) — paso 1 hecho:** `esp32_hub.py` + `config_esp32.py` existen y están probados con serial simulado (`tests/test_esp32.py`, 22 casos). Aún **sin cablear** al núcleo/servidor (eso son los pasos 2-4); el firmware `hub_salidas.ino` (Fase 0) ya está validado en hardware.
 
 ## ⚠️ SEGURIDAD — leer antes de conectar nada
 
@@ -219,6 +220,32 @@ Reporta fluidez y latencia del video por el túnel (si va pesado, bajamos fps/ca
 5. Arrancar el servidor **sin webcam**, conectarla después y re-escanear → el selector muestra «— ninguna activa —» hasta que el controlador elige una (elegirla activa el video).
 6. En el **celular**: la fila de cámara no desborda ni tapa la barra de ⛔ PARO; la tarjeta «Paso por pulso» sigue visible al fondo del scroll.
 
+## Hub ESP32 (láser) — diagnóstico rápido en consola
+
+El hub habla solo por la consola del servidor. Qué significan sus líneas:
+
+- `ESP32: conectado en /dev/ttyUSBx` — PING→PONG confirmado; el láser queda OFF hasta que alguien lo pida.
+- `ningún candidato sirvió (...)` — revisa cable/puerto; el motivo real por candidato va entre paréntesis (busy = otro proceso tiene el puerto).
+- `watchdog del ESP32 se DISPARÓ EN SESIÓN` — el heartbeat se retrasó >1 s con el puerto vivo: mira carga de CPU o cable; el TRIPPED de justo tras conectar es normal (reset por DTR).
+- `intención de láser RANCIA` — quien decide dejó de reafirmar `set_laser(True)` (>2 s) y el hub mandó OFF por seguridad.
+
+## Pruebas (sin hardware, en cualquier PC)
+
+Las suites de regresión viven en `tests/` con dobles de `lerobot`, `cv2`,
+`scservo_sdk` y `pyserial` (`tests/stubs/`): no tocan puerto serie, brazo ni
+webcam. Dependencias: `pip install aiohttp Pillow`. Se corren una a una:
+
+```bash
+python tests/test_v1.py      # 19 escenarios: monitor V1
+python tests/test_v2.py      # 34 casos: núcleo + teclado
+python tests/test_ws.py      # 16 casos: servidor WS (sockets reales en 127.0.0.1)
+python tests/test_camara.py  # 15 casos: cámara + MJPEG
+python tests/test_esp32.py   # 22 casos: hub ESP32 (firmware emulado)
+```
+
+Cada una imprime `N/N casos PASS`; crean sus dispositivos falsos
+(`tests/fake-*`, `tests/by-id*`) al vuelo y están ignorados por git.
+
 ## Estructura
 
 | Archivo | Rol |
@@ -239,6 +266,7 @@ Reporta fluidez y latencia del video por el túnel (si va pesado, bajamos fps/ca
 | `camara.py` | Captura de webcam en hilo dedicado, aislada del control (detección, buffer JPEG, reintentos) |
 | `config_esp32.py` | Constantes del hub ESP32 del láser (baudios, heartbeat, timeouts) |
 | `esp32_hub.py` | `HiloEsp32`: serial del ESP32 en hilo aislado (láser; Fase 1 — pendiente de cablear al servidor) |
+| `tests/` | Suites de regresión sin hardware (106 casos) + stubs de lerobot/cv2/scservo/pyserial |
 | `rangos_observados.json` | Generado por V1 al salir: mín/máx real por articulación |
 
 ## Próximo
