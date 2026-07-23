@@ -13,6 +13,15 @@ WATCHDOG / HOMBRE-MUERTO (regla #1 del brief):
   posición. El watchdog NUNCA corta el torque — cortar torque dejaría caer
   el brazo, y eso es exclusivo del PARO explícito.
 
+LÁSER (Fase 1): `_laser_pedido` es la intención del controlador, con las
+MISMAS reglas hombre-muerto que `_activos`: se limpia en paro, REARME,
+watchdog, desconexión, conexión nueva y soltar_todo. La limpieza en
+pedir_paro() es CRÍTICA: el núcleo obedece `cmd.laser` al instante tras el
+rearme (ADR-019), así que ese borrado impide que el láser reviva solo al
+rearmar. La de pedir_rearmar() cierra la carrera del ON en vuelo que cruza
+un paro ajeno (ver su docstring): tras un paro, orden POSTERIOR AL REARME
+o nada.
+
 Toda la seguridad física (clamp, correa, guardia de dirección,
 max_relative_target, paro/rearme) la aplica bucle_control: esta fuente solo
 produce Comandos, nunca toca el robot.
@@ -31,6 +40,8 @@ class FuenteWebSocket(FuenteDeComandos):
         self._lock = threading.Lock()
         # --- estado de mando (escribe la red, lee el control) ---
         self._activos: set = set()          # {(motor, direccion)}
+        self._laser_pedido = False          # intención del láser (hombre-muerto,
+        #                                     mismas limpiezas que _activos)
         self._paro = False
         self._rearmar = False
         self._salir = False
@@ -50,15 +61,19 @@ class FuenteWebSocket(FuenteDeComandos):
         with self._lock:
             self._hay_controlador = True
             self._activos.clear()
+            self._laser_pedido = False  # un controlador nuevo no hereda nada
             self._ultimo_mensaje = time.monotonic()
             self._watchdog_disparado = False
 
     def controlador_desconectado(self) -> None:
         """Al cerrarse el WS del controlador: deltas cero DE INMEDIATO (sin
-        esperar al timeout). El estado de paro del núcleo no se toca."""
+        esperar al timeout). El estado de paro del núcleo no se toca. Esto
+        cubre también el único cambio de rol que existe (el rol de
+        controlador se suelta al cerrar su WS)."""
         with self._lock:
             self._hay_controlador = False
             self._activos.clear()
+            self._laser_pedido = False  # el láser no sobrevive a su operador
             self._ultimo_mensaje = None
 
     def latido(self) -> None:
@@ -84,18 +99,42 @@ class FuenteWebSocket(FuenteDeComandos):
         with self._lock:
             self._ultimo_mensaje = time.monotonic()
             self._activos.clear()
+            self._laser_pedido = False
+
+    def set_laser_pedido(self, activo) -> None:
+        """Intención SOSTENIDA del láser (nivel, no evento): queda en True
+        hasta que el operador la suelte o una limpieza hombre-muerto la
+        borre. Cuenta como actividad del controlador (refresca el watchdog),
+        igual que set_control."""
+        with self._lock:
+            self._ultimo_mensaje = time.monotonic()
+            self._laser_pedido = bool(activo)
 
     def pedir_paro(self) -> None:
-        """Paro de emergencia. También suelta todos los controles activos."""
+        """Paro de emergencia. También suelta todos los controles activos.
+
+        Borrar `_laser_pedido` aquí es CRÍTICO: el núcleo obedece cmd.laser
+        al instante tras el rearme (ADR-019) — sin este borrado, el láser
+        reviviría SOLO al rearmar. Tras un paro, orden fresca o nada."""
         with self._lock:
             self._ultimo_mensaje = time.monotonic()
             self._paro = True
             self._activos.clear()
+            self._laser_pedido = False
 
     def pedir_rearmar(self) -> None:
+        """Borrar `_laser_pedido` TAMBIÉN aquí cierra una carrera real: un
+        láser-ON del controlador ya EN VUELO puede llegar justo después del
+        paro de un espectador (conexiones distintas, sin orden entre sí) y
+        re-latchear la intención durante todo el paro. Con este borrado, el
+        láser solo puede encender con una orden posterior al rearme — y como
+        láser y rearme viajan por la MISMA conexión del controlador (orden
+        TCP garantizado), un ON pre-paro jamás puede llegar después del
+        rearme."""
         with self._lock:
             self._ultimo_mensaje = time.monotonic()
             self._rearmar = True
+            self._laser_pedido = False
 
     def fijar_paso(self, valor) -> float:
         """Ajusta el paso con clamp a PASO_MIN..PASO_MAX. Devuelve el aplicado."""
@@ -164,10 +203,18 @@ class FuenteWebSocket(FuenteDeComandos):
                     cmd.avisos.append("Watchdog recuperado: el controlador volvió a latir.")
                 for motor, direccion in self._activos:
                     cmd.deltas[motor] = cmd.deltas.get(motor, 0.0) + direccion * self._paso
+                # El láser solo se pide con controlador VIVO; el AND con el
+                # paro es del núcleo (ADR-019). Si esta vez consumimos un
+                # paro, _laser_pedido ya fue borrado por pedir_paro().
+                cmd.laser = self._laser_pedido
             else:
                 if self._activos:
                     # Defensivo: vaciar para que un paquete tardío no reanude.
                     self._activos.clear()
+                # La intención del láser NO sobrevive a un congelado: al
+                # volver a latir, hará falta orden fresca (cmd.laser queda
+                # en su default False).
+                self._laser_pedido = False
                 if (self._hay_controlador and self._ultimo_mensaje is not None
                         and not self._watchdog_disparado):
                     self._watchdog_disparado = True

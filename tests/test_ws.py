@@ -34,7 +34,7 @@ import brazo as modulo_brazo
 import nucleo
 import servidor_ws
 from fuente_ws import FuenteWebSocket
-from nucleo import bucle_control
+from nucleo import EstadoBrazo, bucle_control
 
 BYID = os.path.join(SCRATCH, "by-id")
 os.makedirs(BYID, exist_ok=True)
@@ -510,9 +510,265 @@ async def w16():
         await ws.close()
 
 
+# ---------------------------------------------------------------------------
+# L) láser (Fase 1, paso 3): la INTENCIÓN vive en FuenteWebSocket con las
+#    mismas limpiezas hombre-muerto que _activos
+# ---------------------------------------------------------------------------
+
+ESTADO_NEUTRO = EstadoBrazo(posiciones={}, objetivo={}, paro=False)
+
+
+def fuente_viva(watchdog_ms=200):
+    f = FuenteWebSocket(paso=1.0, watchdog_ms=watchdog_ms)
+    f.controlador_conectado()
+    return f
+
+
+@caso("L01 intención sostenida: laser=True mientras viva; se apaga con la orden OFF")
+async def l01():
+    f = fuente_viva()
+    f.set_laser_pedido(True)
+    for _ in range(3):
+        f.latido()
+        assert f.sondear(ESTADO_NEUTRO).laser is True, "debía sostenerse"
+    f.set_laser_pedido(False)
+    assert f.sondear(ESTADO_NEUTRO).laser is False, "la orden OFF debía apagar"
+
+
+@caso("L02 CRÍTICO paro→rearme NO re-enciende: hace falta orden fresca")
+async def l02():
+    f = fuente_viva()
+    f.set_laser_pedido(True)
+    assert f.sondear(ESTADO_NEUTRO).laser is True
+    f.pedir_paro()
+    cmd = f.sondear(ESTADO_NEUTRO)
+    assert cmd.paro is True and cmd.laser is False, \
+        f"el tick del paro debía ir sin láser: paro={cmd.paro} laser={cmd.laser}"
+    f.pedir_rearmar()
+    f.latido()
+    cmd = f.sondear(ESTADO_NEUTRO)
+    assert cmd.rearmar is True and cmd.laser is False, \
+        "el rearme NO debe traer el láser de vuelta sin orden fresca"
+    for _ in range(3):
+        f.latido()
+        assert f.sondear(ESTADO_NEUTRO).laser is False, \
+            "el láser revivió solo tras el rearme"
+    f.set_laser_pedido(True)  # orden FRESCA del operador
+    assert f.sondear(ESTADO_NEUTRO).laser is True, "la orden fresca debía valer"
+
+
+@caso("L03 watchdog limpia la intención: la recuperación no re-enciende")
+async def l03():
+    f = fuente_viva(watchdog_ms=120)
+    f.set_laser_pedido(True)
+    assert f.sondear(ESTADO_NEUTRO).laser is True
+    time.sleep(0.2)  # > watchdog: controlador mudo
+    assert f.sondear(ESTADO_NEUTRO).laser is False, "congelado ⇒ láser fuera"
+    f.latido()  # el controlador vuelve a latir
+    assert f.sondear(ESTADO_NEUTRO).laser is False, \
+        "la intención no debe sobrevivir al congelado"
+
+
+@caso("L04 desconexión limpia; un controlador nuevo no hereda la intención")
+async def l04():
+    # OJO: sin sondear() entre medias — un sondeo no-vivo limpia
+    # incondicionalmente y ENMASCARARÍA los borrados propios de
+    # controlador_desconectado()/conectado() (hallazgo de la revisión:
+    # así el relevo dentro de una misma ventana de tick queda cubierto).
+    f = fuente_viva()
+    f.set_laser_pedido(True)
+    assert f.sondear(ESTADO_NEUTRO).laser is True
+    f.controlador_desconectado()  # cubre también la pérdida del rol
+    assert f._laser_pedido is False, \
+        "controlador_desconectado() debía borrar la intención ÉL MISMO"
+    # relevo instantáneo (sin ningún sondeo intermedio): no se hereda
+    f.set_laser_pedido(True)  # basura latcheada entre desconexión y relevo
+    f.controlador_conectado()
+    assert f._laser_pedido is False, \
+        "controlador_conectado() debía borrar la intención ÉL MISMO"
+    f.latido()
+    assert f.sondear(ESTADO_NEUTRO).laser is False, \
+        "el controlador nuevo heredó una intención ajena"
+
+
+@caso("L05 soltar_todo suelta también el láser")
+async def l05():
+    f = fuente_viva()
+    f.set_laser_pedido(True)
+    assert f.sondear(ESTADO_NEUTRO).laser is True
+    f.soltar_todo()
+    assert f.sondear(ESTADO_NEUTRO).laser is False
+
+
+@caso("L06 set_laser_pedido refresca el watchdog (cuenta como actividad)")
+async def l06():
+    f = fuente_viva(watchdog_ms=150)
+    # 0.4 s en total SIN pings: solo el mando del láser mantiene vivo
+    for _ in range(5):
+        f.set_laser_pedido(True)
+        time.sleep(0.08)
+        cmd = f.sondear(ESTADO_NEUTRO)
+        assert cmd.laser is True, \
+            "set_laser_pedido debía refrescar _ultimo_mensaje como los demás mandos"
+
+
+@caso("L08 coerción a bool; sin controlador jamás se emite (y se borra)")
+async def l08():
+    f = fuente_viva()
+    f.set_laser_pedido("ON")  # basura truthy
+    assert f.sondear(ESTADO_NEUTRO).laser is True
+    f.set_laser_pedido(0)     # basura falsy
+    assert f.sondear(ESTADO_NEUTRO).laser is False
+    # sin controlador: aunque algo colara la intención, no se emite y se borra
+    f2 = FuenteWebSocket(paso=1.0, watchdog_ms=200)
+    f2.set_laser_pedido(True)
+    assert f2.sondear(ESTADO_NEUTRO).laser is False, "emitió sin controlador"
+    # pin directo (sin sondear de por medio, que limpiaría y enmascararía):
+    f3 = FuenteWebSocket(paso=1.0, watchdog_ms=200)
+    f3.set_laser_pedido(True)
+    f3.controlador_conectado()
+    assert f3._laser_pedido is False, \
+        "controlador_conectado() debía borrar la intención pre-conexión ÉL MISMO"
+    f3.latido()
+    assert f3.sondear(ESTADO_NEUTRO).laser is False, \
+        "la intención pre-conexión debía estar borrada"
+
+
+@caso("L09 carrera: láser-ON en vuelo que cruza un paro ajeno NO enciende al rearmar")
+async def l09():
+    # Un espectador puede pedir paro por OTRA conexión: el ON del controlador
+    # que ya estaba en vuelo llega DESPUÉS de pedir_paro() y re-latchea la
+    # intención. El borrado de pedir_rearmar() garantiza que solo enciende
+    # una orden POSTERIOR al rearme (láser y rearme van por la misma conexión
+    # del controlador: el orden TCP impide que un ON pre-paro la adelante).
+    f = fuente_viva()
+    f.set_laser_pedido(True)
+    assert f.sondear(ESTADO_NEUTRO).laser is True
+    f.pedir_paro()                # paro de un espectador (otra conexión)
+    f.set_laser_pedido(True)      # el ON en vuelo aterriza tras el paro
+    cmd = f.sondear(ESTADO_NEUTRO)
+    assert cmd.paro is True       # (este tick el núcleo apaga por el AND)
+    f.pedir_rearmar()             # el operador rearma minutos después
+    f.latido()
+    cmd = f.sondear(ESTADO_NEUTRO)
+    assert cmd.rearmar is True and cmd.laser is False, \
+        "el ON latcheado durante el paro encendió el láser al rearmar"
+    for _ in range(3):
+        f.latido()
+        assert f.sondear(ESTADO_NEUTRO).laser is False, \
+            "el láser revivió tras el rearme por la orden en vuelo"
+    f.set_laser_pedido(True)      # orden POSTERIOR al rearme: esta sí
+    assert f.sondear(ESTADO_NEUTRO).laser is True
+
+
+class HubFalso:
+    """Doble mínimo del HiloEsp32: registra cada set_laser en orden."""
+
+    def __init__(self):
+        self.llamadas = []
+
+    def set_laser(self, encendido):
+        self.llamadas.append(encendido)
+
+
+class ControlConHub:
+    """FuenteWebSocket + bucle_control real (stub brazo) + HubFalso, SIN
+    servidor: la cadena fuente→núcleo→hub completa (el cableado del
+    servidor es el paso 4)."""
+
+    def __init__(self, watchdog_ms=400, hz=50.0):
+        stub_state.reset()
+        st = stub_state.state
+        st["modo_fisica"] = True
+        st["obs_limit"] = 10 ** 9
+        self.brazo = modulo_brazo.BrazoFollower("puerto-falso")
+        self.brazo.conectar()
+        self.fuente = FuenteWebSocket(paso=1.0, watchdog_ms=watchdog_ms)
+        self.hub = HubFalso()
+        self.excepciones = []
+
+        def correr():
+            try:
+                bucle_control(self.brazo, self.fuente, hz=hz,
+                              mostrar_display=False, hub=self.hub)
+            except BaseException as e:
+                self.excepciones.append(e)
+
+        self.hilo = threading.Thread(target=correr, name="control-laser-test")
+        self.hilo.start()
+
+    def cerrar(self):
+        self.fuente.pedir_salir()
+        self.hilo.join(timeout=5.0)
+        if self.hilo.is_alive():
+            raise AssertionError("el hilo de control no terminó")
+        if self.excepciones:
+            raise AssertionError(f"el bucle lanzó: {self.excepciones[0]!r}")
+
+
+async def esperar_laser(ctl, valor, timeout=2.0):
+    """Espera a que la ÚLTIMA llamada al hub sea `valor`, latiendo mientras."""
+    fin = time.monotonic() + timeout
+    while time.monotonic() < fin:
+        ctl.fuente.latido()
+        if ctl.hub.llamadas and ctl.hub.llamadas[-1] is valor:
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+async def latir_durante(ctl, segundos):
+    fin = time.monotonic() + segundos
+    while time.monotonic() < fin:
+        ctl.fuente.latido()
+        await asyncio.sleep(0.02)
+
+
+@caso("L07 cadena fuente→núcleo→hub: paro apaga, rearme no revive, salir OFF")
+async def l07():
+    ctl = ControlConHub()
+    try:
+        f = ctl.fuente
+        f.controlador_conectado()
+        f.set_laser_pedido(True)
+        assert await esperar_laser(ctl, True), "el hub nunca recibió ON"
+
+        f.pedir_paro()
+        assert await esperar_laser(ctl, False), "el paro no llegó como OFF al hub"
+        # el núcleo quedó en paro de verdad (instantanea() refleja el estado
+        # entregado al INICIO de cada sondeo: dar margen de un tick)
+        fin = time.monotonic() + 2.0
+        while time.monotonic() < fin and not (f.instantanea() or {}).get("paro"):
+            f.latido()
+            await asyncio.sleep(0.02)
+        assert (f.instantanea() or {}).get("paro") is True, "el núcleo no está en paro"
+
+        f.pedir_rearmar()
+        fin = time.monotonic() + 2.0
+        while time.monotonic() < fin and (f.instantanea() or {}).get("paro"):
+            f.latido()
+            await asyncio.sleep(0.02)
+        assert (f.instantanea() or {}).get("paro") is False, "no rearmó"
+
+        # ~0.4 s latiendo tras el rearme: el hub NO debe ver ni un solo True
+        marca = len(ctl.hub.llamadas)
+        await latir_durante(ctl, 0.4)
+        nuevas = ctl.hub.llamadas[marca:]
+        assert nuevas and True not in nuevas, \
+            f"el láser revivió tras el rearme sin orden fresca: {nuevas[:10]}"
+
+        f.set_laser_pedido(True)  # orden fresca del operador
+        assert await esperar_laser(ctl, True), "la orden fresca no encendió"
+    finally:
+        ctl.cerrar()
+    assert ctl.hub.llamadas[-1] is False, \
+        f"salir debía dejar OFF como última palabra: {ctl.hub.llamadas[-5:]}"
+
+
 async def principal():
     for prueba in (w01, w02, w03, w04, w05, w06, w07, w08, w09, w10, w11,
-                   w12, w13, w14, w15, w16):
+                   w12, w13, w14, w15, w16,
+                   l01, l02, l03, l04, l05, l06, l07, l08, l09):
         await prueba()
     print()
     print(f"{len(PASADAS)}/{len(PASADAS) + len(FALLAS)} casos PASS")

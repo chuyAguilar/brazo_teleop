@@ -8,7 +8,7 @@ Control del brazo follower, construido por capas validadas:
 - **Página web — fase (b): VALIDADA en hardware**, en producción por el **túnel Cloudflare (paso 5, validado: se controla desde el celular con datos móviles)**.
 - **Cámara (paso 4) — fase (a): VALIDADA en hardware (Jetson).** Video MJPEG de la webcam en la misma página, auto-detección y control simultáneo confirmados.
 - **Cámara — fase (b): en producción en la Jetson.** Selector de cámara, re-escaneo y toggle «ocultar video» en la página (solo cambió `web/index.html`; el servidor no se tocó).
-- **Fase 1 (láser por hub ESP32) — pasos 1 y 2 hechos:** el hub existe y está probado con serial simulado (`tests/test_esp32.py`), y el **núcleo ya decide el láser** (`Comando.laser` + `bucle_control(hub=)`: `set_laser(deseo AND no-paro)` reafirmado en cada tick — ADR-019). Faltan la intención en la fuente WS (paso 3) y el cableado del servidor (paso 4); el firmware `hub_salidas.ino` (Fase 0) ya está validado en hardware.
+- **Fase 1 (láser por hub ESP32) — pasos 1-3 hechos:** el hub existe (`tests/test_esp32.py`), el **núcleo decide el láser** (`Comando.laser` + `bucle_control(hub=)`: `set_laser(deseo AND no-paro)` cada tick — ADR-019) y la **fuente WS lleva la intención** con limpiezas hombre-muerto (paro/watchdog/desconexión ⇒ borrada; el rearme NUNCA re-enciende sin orden fresca). Falta el cableado del servidor (paso 4); el firmware `hub_salidas.ino` (Fase 0) ya está validado en hardware.
 
 ## ⚠️ SEGURIDAD — leer antes de conectar nada
 
@@ -238,7 +238,7 @@ webcam. Dependencias: `pip install aiohttp Pillow`. Se corren una a una:
 ```bash
 python tests/test_v1.py      # 19 escenarios: monitor V1
 python tests/test_v2.py      # 40 casos: núcleo + teclado + decisión del láser
-python tests/test_ws.py      # 16 casos: servidor WS (sockets reales en 127.0.0.1)
+python tests/test_ws.py      # 25 casos: servidor WS (sockets reales) + intención del láser
 python tests/test_camara.py  # 15 casos: cámara + MJPEG
 python tests/test_esp32.py   # 22 casos: hub ESP32 (firmware emulado)
 ```
@@ -266,7 +266,7 @@ Cada una imprime `N/N casos PASS`; crean sus dispositivos falsos
 | `camara.py` | Captura de webcam en hilo dedicado, aislada del control (detección, buffer JPEG, reintentos) |
 | `config_esp32.py` | Constantes del hub ESP32 del láser (baudios, heartbeat, timeouts) |
 | `esp32_hub.py` | `HiloEsp32`: serial del ESP32 en hilo aislado (láser; Fase 1 — pendiente de cablear al servidor) |
-| `tests/` | Suites de regresión sin hardware (112 casos) + stubs de lerobot/cv2/scservo/pyserial |
+| `tests/` | Suites de regresión sin hardware (121 casos) + stubs de lerobot/cv2/scservo/pyserial |
 | `rangos_observados.json` | Generado por V1 al salir: mín/máx real por articulación |
 
 ## Próximo

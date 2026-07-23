@@ -48,7 +48,7 @@ multiplicado los errores.
 nunca de una fuente concreta (`nucleo.py:46-77`, `nucleo.py:206`).
 
 **Consecuencias.**
-- ✅ Teclado (`teclado.py:176`) y red (`fuente_ws.py:29`) comparten el mismo
+- ✅ Teclado (`teclado.py:176`) y red (`fuente_ws.py:36`) comparten el mismo
   bucle sin duplicar nada.
 - ✅ El **control por líder** (ambición del proyecto) es una clase nueva
   `FuenteLeader(FuenteDeComandos)`; el bucle no se toca.
@@ -90,7 +90,7 @@ del controlador, hay que hacer algo seguro. Cortar el torque dejaría el brazo
 `config_ws.py:19`), o su conexión se cierra, `sondear()` devuelve deltas cero y
 vacía los controles: el brazo se **congela en su sitio con el torque puesto**.
 Cortar torque es **exclusivo del PARO explícito** (`fuente_ws.py:8-14`,
-`fuente_ws.py:156-177`).
+`fuente_ws.py:184-215`).
 
 **Consecuencias.**
 - ✅ Una caída de red no tira el brazo; se queda quieto sujetándose solo.
@@ -485,8 +485,24 @@ explícito antes de retornar (el apagado ordenado del hilo —
 - ⚠️ Toda fuente futura con láser debe mandarlo SOSTENIDO (True cada tick);
   un "toggle" de un solo tick produce un parpadeo, no un encendido.
 - ⚠️ Tras un rearme, el núcleo obedece `cmd.laser` de inmediato: es la
-  FUENTE quien debe limpiar su intención con el paro/watchdog (paso 3),
-  para que el láser no reviva con el rearme sin orden fresca del operador.
+  FUENTE quien debe limpiar su intención con el paro/watchdog, para que el
+  láser no reviva con el rearme sin orden fresca del operador.
+  **Implementado en el paso 3**: `FuenteWebSocket._laser_pedido` se limpia
+  en `pedir_paro()` (el borrado crítico), `pedir_rearmar()`,
+  `controlador_desconectado()`, `controlador_conectado()`, `soltar_todo()`
+  y el bloque no-vivo de `sondear()` — los mismos puntos que vacían
+  `_activos`, más el rearme. `set_laser_pedido()` refresca
+  `_ultimo_mensaje` (es actividad del controlador, como `set_control`).
+  Doble candado tras un paro: el AND del núcleo apaga DURANTE el paro; los
+  borrados de la fuente evitan el revivir DESPUÉS del rearme. El de
+  `pedir_rearmar()` salió de la revisión adversarial del paso 3: un
+  láser-ON del controlador EN VUELO puede aterrizar justo después del paro
+  de un espectador (conexiones distintas, sin orden entre sí) y
+  re-latchear la intención durante todo el paro; con el borrado en el
+  rearme, solo puede encender una orden posterior al rearme — y el orden
+  TCP de la conexión del controlador garantiza que un ON pre-paro nunca
+  llega después de su propio "rearmar" (`tests/test_ws.py` L09; los 4
+  borrados verificados por mutación).
 
 ---
 

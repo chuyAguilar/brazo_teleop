@@ -161,7 +161,7 @@ después de cualquier cambio grande.
 2. **Las cinco capas de seguridad viven en `bucle_control`**, no en las fuentes.
    Una fuente solo propone deltas. → ADR-002, `nucleo.py:388-424`.
 3. **El watchdog congela con torque activo; jamás corta torque.** Cortar torque
-   es exclusivo del PARO explícito. → ADR-003, `fuente_ws.py:156-177`.
+   es exclusivo del PARO explícito. → ADR-003, `fuente_ws.py:184-215`.
 4. **El PARO tiene prioridad absoluta** y se atiende incluso durante fallos del
    bus; se acepta de cualquier cliente autenticado. → `nucleo.py:268-283`,
    `servidor_ws.py:355-360`.
@@ -199,6 +199,16 @@ después de cualquier cambio grande.
     del tick. Llamarlo "solo al cambiar" rompe el TTL y apaga el láser en
     pleno uso; quitar el AND deja el láser encendido en paro. `cmd.salir`
     manda OFF explícito. → ADR-019, `nucleo.py:comandar_laser`.
+15. **`_laser_pedido` se limpia en TODOS los puntos donde se limpia
+    `_activos`, MÁS en `pedir_rearmar()`**: `pedir_paro()` (impide revivir
+    al rearmar), `pedir_rearmar()` (cierra la carrera del ON en vuelo que
+    cruza un paro ajeno: un espectador puede parar por OTRA conexión y el
+    ON del controlador aterrizar después, re-latcheando la intención
+    durante el paro), `controlador_desconectado()`,
+    `controlador_conectado()`, `soltar_todo()` y el bloque no-vivo de
+    `sondear()`. Tras un paro: solo enciende una orden POSTERIOR AL REARME
+    (garantizado por el orden TCP de la conexión del controlador). →
+    ADR-019, `fuente_ws.py`, `tests/test_ws.py` L09.
 
 ---
 
@@ -219,6 +229,7 @@ después de cualquier cambio grande.
 | El firmware del ESP32 o el protocolo serie | `esp32/hub_salidas/hub_salidas.ino` **y** `esp32_hub.py` | Es un CONTRATO de dos lados (BRIEF_Fase1 §2): cambiarlo exige tocar ambos a la par y re-validar en hardware. El watchdog de 1 s y el "todo LOW en reset" del firmware son sagrados. |
 | El hub del ESP32 (`esp32_hub.py`) | `esp32_hub.py`, `config_esp32.py` | Desde fuera SOLO `set_laser()/estado()/detener()` (no bloqueantes). Nada de I/O serie en `bucle_control` ni en el loop de red. `ESP32_HEARTBEAT_HZ` jamás ≤1 Hz (piso de 2 Hz en código). `set_laser(True)` CADUCA (`ESP32_DESEO_FRESCURA_S`): el decisor reafirma en cada tick, nunca "manda una vez y olvida". Ante error, el hub CALLA (no reintenta mantener encendido): callar = apagar, por diseño. |
 | La decisión del láser en el núcleo (`comandar_laser`) | `nucleo.py` | Se llama en CADA tick con el paro FINAL del tick (tras `atender_paro` y rearme) y TAMBIÉN en la rama de fallo del bus. No la muevas antes del `atender_paro` (mandaría ON en el tick del paro) ni la condiciones a "cambió el estado" (el TTL del hub la apagaría a los 2 s). `Comando.laser` es intención SOSTENIDA: las fuentes mandan True cada tick, no un toggle. Con `hub=None`, cero efectos. |
+| La intención del láser en la fuente (`_laser_pedido`) | `fuente_ws.py` | Toda limpieza de `_activos` debe limpiar TAMBIÉN `_laser_pedido` (paro, watchdog, desconexión, conexión nueva, soltar_todo) MÁS `pedir_rearmar()` — invariante 15. La de `pedir_paro()` impide revivir al rearmar; la de `pedir_rearmar()` cierra la carrera del ON en vuelo que cruza un paro ajeno: NO las quites "porque el núcleo ya hace AND con paro" (el AND protege DURANTE el paro; los borrados protegen DESPUÉS del rearme). `set_laser_pedido` refresca `_ultimo_mensaje` como cualquier mando. Las pruebas L04/L08/L09 pinnean cada borrado SIN sondeos intermedios (un sondeo no-vivo limpia y enmascararía mutaciones); los 4 borrados están verificados por mutación. |
 
 ---
 
@@ -269,7 +280,7 @@ código sustituye a probar con el brazo plegado/sostenido y el PARO a mano.
 
 **Qué NO dejar que la IA cambie sin revisión humana muy cuidadosa:**
 las cinco capas de seguridad (`nucleo.py:388-424`), el watchdog
-(`fuente_ws.py:139-193`), el preflight (`preflight.py`), la resolución de puerto
+(`fuente_ws.py:167-229`), el preflight (`preflight.py`), la resolución de puerto
 (`puerto.py`), la autenticación/roles (`servidor_ws.py`) y la secuencia de
 apagado (`servidor_ws.py:770-809`).
 

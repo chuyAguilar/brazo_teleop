@@ -57,7 +57,7 @@ class FuenteDeComandos:        # nucleo.py:69
 ```
 
 Hoy hay **dos** fuentes concretas: `FuenteTeclado` (`teclado.py:176`) y
-`FuenteWebSocket` (`fuente_ws.py:29`). Una tercera, `FuenteLeader`, es el
+`FuenteWebSocket` (`fuente_ws.py:36`). Una tercera, `FuenteLeader`, es el
 lugar natural donde entrará la teleoperación líder-seguidor (§12).
 
 ---
@@ -185,7 +185,7 @@ núcleo (`config_ws.py:1-5`).
 | Archivo | Responsabilidad | Puntos clave |
 |---|---|---|
 | `teclado.py` | Lee stdin en crudo (funciona por SSH, sin librerías gráficas) | `FuenteTeclado` (`:176`), parseo puro `interpretar_bytes()` (`:80`) |
-| `fuente_ws.py` | Buffer thread-safe alimentado por la red + **watchdog** | `FuenteWebSocket` (`:29`), `sondear()` (`:139`) |
+| `fuente_ws.py` | Buffer thread-safe alimentado por la red + **watchdog** | `FuenteWebSocket` (`:36`), `sondear()` (`:167`), `set_laser_pedido()` (`:102`) |
 
 ### Aplicaciones (entrypoints)
 
@@ -212,11 +212,13 @@ núcleo (`config_ws.py:1-5`).
 | `esp32_hub.py` | `HiloEsp32`: dueño exclusivo del serie del ESP32, patrón `HiloCamara` | API no bloqueante `set_laser/estado/detener` (`:140-155`), detección por PING→PONG (`:369`), heartbeat = estado deseado (`:254`), silencio→desconexión (`:260`) |
 | `esp32/hub_salidas/hub_salidas.ino` (fuera del repo, junto al proyecto) | Firmware Fase 0 (validado en hardware): watchdog 1 s, latch TRIPPED, todo LOW en reset | contrato serie FIJO (BRIEF_Fase1 §2) — de dos lados |
 
-*Estado: paso 2 de la Fase 1 — el hub existe (`tests/test_esp32.py`) y
-`bucle_control` ya DECIDE el láser (`Comando.laser`, parámetro `hub=`,
-`set_laser(deseo AND no-paro)` reafirmado en cada tick — ADR-019,
-`tests/test_v2.py` D01-D06). Faltan: intención en `FuenteWebSocket`
-(paso 3) y cableado en el servidor + telemetría (paso 4).*
+*Estado: paso 3 de la Fase 1 — el hub existe (`tests/test_esp32.py`),
+`bucle_control` DECIDE el láser (`Comando.laser`, parámetro `hub=`,
+`set_laser(deseo AND no-paro)` cada tick — ADR-019, `tests/test_v2.py`
+D01-D06) y `FuenteWebSocket` lleva la INTENCIÓN con limpiezas hombre-muerto
+(`_laser_pedido` — `tests/test_ws.py` L01-L08). Falta: cableado en el
+servidor (mensaje "laser", `HiloEsp32` real, telemetría, `--sin-esp32`) —
+paso 4.*
 
 ---
 
@@ -350,9 +352,9 @@ Reglas de oro visibles en el código:
 
 ## 7. La fuente de red y el watchdog (hombre-muerto)
 
-`FuenteWebSocket` (`fuente_ws.py:29`) es el puente thread-safe: la red escribe
+`FuenteWebSocket` (`fuente_ws.py:36`) es el puente thread-safe: la red escribe
 «qué está pulsado» bajo lock, y el hilo de control lo lee en `sondear()`. Ahí
-vive el **watchdog** (`fuente_ws.py:156-177`):
+vive el **watchdog** (`fuente_ws.py:184-215`):
 
 ```python
 vivo = (self._hay_controlador
@@ -361,11 +363,23 @@ vivo = (self._hay_controlador
 if vivo:
     for motor, direccion in self._activos:
         cmd.deltas[motor] = cmd.deltas.get(motor, 0.0) + direccion * self._paso
+    cmd.laser = self._laser_pedido   # el láser solo se pide con controlador VIVO
 else:
     if self._activos:
         self._activos.clear()   # un paquete tardío NO reanuda el movimiento
+    self._laser_pedido = False  # la intención del láser NO sobrevive al congelado
     # ... marca watchdog disparado y camina el objetivo hacia la posición real
 ```
+
+La intención del láser (`_laser_pedido`, Fase 1 paso 3) sigue las mismas
+reglas hombre-muerto que `_activos`: se limpia en `pedir_paro()` (crítico —
+sin ese borrado el láser reviviría solo al rearmar, porque el núcleo obedece
+`cmd.laser` al instante), en `pedir_rearmar()` (cierra la carrera del ON en
+vuelo que cruza el paro de un espectador por otra conexión: tras un paro solo
+enciende una orden POSTERIOR al rearme), en
+`controlador_desconectado()`/`_conectado()`, en `soltar_todo()` y en el
+bloque no-vivo de arriba (ADR-019, invariante 15 de CONTEXT,
+`tests/test_ws.py` L01-L09).
 
 Semántica crítica: si el controlador deja de latir por más de `WATCHDOG_MS`
 (500 ms por defecto, `config_ws.py:19`), o su conexión se cierra, el brazo se
