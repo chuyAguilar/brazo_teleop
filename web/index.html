@@ -106,6 +106,24 @@
   #btn-video-toggle{ padding:8px 12px; flex:none; white-space:nowrap;
                      font-size:.85rem }
 
+  /* Láser (Fase 1). El botón es HOLD-TO-FIRE: soltar = apagar, igual que los
+     controles de movimiento. El indicador muestra el estado REAL que
+     confirma el firmware, nunca lo que la página pidió. */
+  .fila-laser{ display:flex; gap:10px; align-items:center }
+  #btn-laser{
+    flex:none; width:132px; height:56px; font-size:1rem; font-weight:700;
+    background:#4a2a12; border-color:#8a5a24; touch-action:none;
+  }
+  #btn-laser:active:not(:disabled){ background:#8a5a24; border-color:var(--ambar) }
+  .laser-info{ min-width:0; font-size:.85rem; line-height:1.35 }
+  .laser-linea{ display:flex; align-items:center; gap:7px }
+  #laser-punto{ width:12px; height:12px; border-radius:50%; flex:none;
+                background:var(--gris) }
+  #laser-punto.verde{ background:var(--ok) }
+  #laser-punto.ambar{ background:var(--ambar) }
+  #laser-detalle{ color:var(--tenue); font-size:.78rem; overflow-wrap:anywhere }
+  .laser-nota{ color:var(--tenue); font-size:.78rem; margin-top:2px }
+
   .fila-paso{ display:flex; align-items:center; gap:12px }
   .fila-paso label{ font-size:.9rem; color:var(--tenue); white-space:nowrap }
   input[type=range]{ flex:1; accent-color:var(--acento) }
@@ -183,6 +201,18 @@
 
 <section id="articulaciones" class="tarjeta" hidden></section>
 
+<section id="tarjeta-laser" class="tarjeta" hidden>
+  <div class="fila-laser">
+    <button id="btn-laser" disabled
+            title="Mantén pulsado para encender. Al soltar se apaga.">🔦 Láser</button>
+    <div class="laser-info">
+      <div class="laser-linea"><span id="laser-punto"></span><span id="laser-texto">—</span></div>
+      <div id="laser-detalle"></div>
+      <div class="laser-nota">Mantén pulsado para encender; al soltar se apaga.</div>
+    </div>
+  </div>
+</section>
+
 <section id="tarjeta-paso" class="tarjeta" hidden>
   <div class="fila-paso">
     <label for="paso">Paso por pulso</label>
@@ -202,7 +232,8 @@
 "use strict";
 /* Panel de teleoperación — fase (b).
    Habla el protocolo JSON de servidor_ws.py:
-     -> {type:auth|ping|control|soltar_todo|paro|rearmar|paso|camara|reescanear_camaras}
+     -> {type:auth|ping|control|laser|soltar_todo|paro|rearmar|paso|camara|
+         reescanear_camaras}
      <- {type:bienvenida|estado|camaras|info|error}
 
    Reglas de seguridad del lado cliente:
@@ -212,6 +243,10 @@
      TODOS los controles — también EN EL SERVIDOR (soltar_todo) si somos
      el controlador: un {control,active:true} que hubiera llegado tras un
      paro no debe quedar fantasma en el servidor;
+   - el LÁSER es hold-to-fire y viaja en el mismo saco que los controles:
+     todo lo que los suelta (paro, blur, pestaña oculta, datos viejos,
+     rearme, cierre) manda también {laser,active:false}. El indicador
+     muestra el estado REAL que confirma el firmware, jamás la intención;
    - «Rearmar» manda soltar_todo ANTES de rearmar (el WebSocket es FIFO:
      garantiza cero controles activos en el instante del rearme);
    - los botones de movimiento no se habilitan hasta el PRIMER «estado»
@@ -241,6 +276,9 @@ const ui = {
   videoPlaceholder: $("video-placeholder"),
   selectorCamara: $("selector-camara"), btnReescanear: $("btn-reescanear"),
   btnVideoToggle: $("btn-video-toggle"),
+  tarjetaLaser: $("tarjeta-laser"), btnLaser: $("btn-laser"),
+  laserPunto: $("laser-punto"), laserTexto: $("laser-texto"),
+  laserDetalle: $("laser-detalle"),
 };
 
 let ws = null;
@@ -263,6 +301,9 @@ let ultimoErrorServidor = null; // {texto, ts}: para no pisarlo al cerrarse
 let sesion = null;              // token de SESIÓN para el video (nunca el real)
 let contadorVideo = 0;          // fuerza reconexión del <img> al reintentar
 let timerVideo = null;
+let laserDisponible = false;    // lo anuncia la bienvenida (hub del servidor)
+let laserPulsado = false;       // INTENCIÓN local (botón mantenido)
+let laserEstado = null;         // telemetría REAL: {conectado,encendido,watchdog,detalle}
 
 function enviar(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -288,6 +329,13 @@ function actualizarHabilitacion() {
   ui.paso.disabled = rol !== "controlador";
   ui.btnParo.disabled = !(ws && rol);      // cualquier rol conectado puede PARAR
   ui.btnRearmar.disabled = !(rol === "controlador" && paroActivo);
+  // El láser exige lo MISMO que mover (controlador, sin paro, con datos
+  // frescos) más que el servidor tenga hub. Si deja de cumplirse mientras
+  // el botón está pulsado, se suelta: el botón no puede quedar "armado"
+  // sobre un estado que ya no lo permite.
+  const puedeLaser = puedeMover && laserDisponible;
+  ui.btnLaser.disabled = !puedeLaser;
+  if (!puedeLaser && laserPulsado) soltarLaser(true);
 }
 
 /* ---------------- video (MJPEG, con token de sesión) ---------------- */
@@ -560,6 +608,12 @@ function alCerrarse() {
   cortarVideo();
   ponerPlaceholder(TXT_SIN_CONEXION);
   pulsados.clear();
+  // El láser muere con la conexión: sin socket no hay a quién avisar (el
+  // hombre-muerto del servidor y el watchdog del ESP32 lo apagan solos).
+  laserPulsado = false;
+  laserDisponible = false;
+  laserEstado = null;
+  pintarLaser();
   ws = null; rol = null;
   actualizarFilaCamara();            // con rol/ws ya nulos: fila deshabilitada
   paroActivo = false; primerEstado = false; datosViejos = false;
@@ -620,6 +674,14 @@ function alRecibirBienvenida(b) {
     ponerPlaceholder(TXT_SIN_CAMARA);
     if (sesion) intentarVideo();
   }
+
+  // Láser: la tarjeta solo existe si el servidor tiene hub (sin --sin-esp32).
+  // El botón nace deshabilitado igual que los de mover: se habilita con el
+  // primer "estado" (y solo para el controlador, sin paro y con datos frescos).
+  laserDisponible = b.laser_disponible === true;
+  laserPulsado = false;
+  laserEstado = null;
+  pintarLaser();
 
   // Cadencia real del heartbeat: la que anuncia el servidor, acotada para
   // conservar margen frente a su watchdog (>=5 pings por ventana).
@@ -723,12 +785,75 @@ function soltar(motor, dir) {
   enviar({ type: "control", motor: motor, dir: dir, active: false });
 }
 
+/* ---------------- láser (hold-to-fire) ---------------- */
+
+function presionarLaser() {
+  // Mismas condiciones que mover: el láser es tan "activo" como el brazo.
+  if (rol !== "controlador" || paroActivo || !primerEstado || datosViejos
+      || !laserDisponible) return;
+  if (laserPulsado) return;
+  laserPulsado = true;
+  enviar({ type: "laser", active: true });
+}
+
+/* Soltar SIEMPRE es seguro y siempre se avisa al servidor si estábamos
+   pulsando: un {laser,active:true} que perdiera su release (pointerup
+   tragado al cambiar de ventana) dejaría el láser encendido hasta que
+   venciera el hombre-muerto. */
+function soltarLaser(avisarServidor) {
+  if (!laserPulsado) return;
+  laserPulsado = false;
+  if (avisarServidor && rol === "controlador") {
+    enviar({ type: "laser", active: false });
+  }
+}
+
+ui.btnLaser.addEventListener("pointerdown", (e) => {
+  e.preventDefault(); presionarLaser();
+});
+for (const ev of ["pointerup", "pointercancel", "pointerleave"]) {
+  ui.btnLaser.addEventListener(ev, () => soltarLaser(true));
+}
+ui.btnLaser.addEventListener("contextmenu", (e) => e.preventDefault());
+
+/* Indicador del estado REAL (el que confirma el firmware por STATUS), nunca
+   de la intención: si el ESP32 se cae con el botón pulsado, esto lo dice. */
+function pintarLaser() {
+  if (!laserDisponible) {
+    ui.tarjetaLaser.hidden = true;
+    return;
+  }
+  ui.tarjetaLaser.hidden = false;
+  let clase = "", texto, detalle = "";
+  if (!laserEstado) {
+    texto = "esperando estado del servidor…";
+  } else if (!laserEstado.conectado) {
+    clase = "ambar";
+    texto = "ESP32 DESCONECTADO — láser no disponible";
+    detalle = laserEstado.detalle || "";
+  } else if (laserEstado.encendido) {
+    clase = "verde";
+    texto = "LÁSER ENCENDIDO (confirmado)";
+  } else {
+    texto = "apagado";
+    // El latch TRIPPED solo se ve mientras nadie manda: informativo, no alarma.
+    if (laserEstado.watchdog === "TRIPPED") {
+      detalle = "el watchdog del ESP32 se disparó (apagó las salidas)";
+    }
+  }
+  ui.laserPunto.className = clase;
+  ui.laserTexto.textContent = texto;
+  ui.laserDetalle.textContent = detalle;
+}
+
 /* Suelta todo localmente y, si somos el CONTROLADOR, también en el servidor:
    un {control,active:true} que hubiera entrado tras un paro (o que perdiera
    su release) no debe quedar fantasma en _activos. Para un espectador no se
-   envía nada: el servidor se lo rechazaría con un error espurio. */
+   envía nada: el servidor se lo rechazaría con un error espurio. El LÁSER
+   viaja en el mismo saco: todo lo que suelta los controles lo suelta a él. */
 function soltarTodoLocal(avisarServidor) {
   pulsados.clear();
+  soltarLaser(avisarServidor);
   if (avisarServidor && rol === "controlador") enviar({ type: "soltar_todo" });
 }
 
@@ -824,6 +949,12 @@ function alRecibirEstado(e) {
   // Estado de la cámara (canal fiable: al cortarse un MJPEG no todos los
   // navegadores disparan 'error', y un frame congelado que parece video en
   // vivo es peligroso para teleoperar).
+  // Telemetría del láser: SIEMPRE el estado real del hub.
+  if ("laser" in e) {
+    laserEstado = e.laser;
+    pintarLaser();
+  }
+
   if ("camara" in e) {
     const camaraAntes = camaraEstado;
     camaraEstado = e.camara;

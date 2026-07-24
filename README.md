@@ -8,7 +8,7 @@ Control del brazo follower, construido por capas validadas:
 - **Página web — fase (b): VALIDADA en hardware**, en producción por el **túnel Cloudflare (paso 5, validado: se controla desde el celular con datos móviles)**.
 - **Cámara (paso 4) — fase (a): VALIDADA en hardware (Jetson).** Video MJPEG de la webcam en la misma página, auto-detección y control simultáneo confirmados.
 - **Cámara — fase (b): en producción en la Jetson.** Selector de cámara, re-escaneo y toggle «ocultar video» en la página (solo cambió `web/index.html`; el servidor no se tocó).
-- **Fase 1 (láser por hub ESP32) — pasos 1-4 hechos (cadena completa sin hardware):** hub aislado + decisión en el núcleo (`set_laser(deseo AND no-paro)` cada tick — ADR-019) + intención hombre-muerto en la fuente WS (el rearme NUNCA re-enciende sin orden fresca) + servidor cableado (mensaje `laser` solo-controlador, telemetría real, `--sin-esp32`, apagado ordenado — ADR-020). Probado hasta el serial simulado (clic WS → `LASER 1 ON`). Faltan: botón en la página (paso 5) y validación en hardware (paso 6). Firmware `hub_salidas.ino` (Fase 0) ya validado en hardware.
+- **Fase 1 (láser por hub ESP32) — pasos 1-5 hechos, PENDIENTE de validar en hardware:** la cadena va de la pantalla al cable — botón **hold-to-fire** en la página con indicador del estado real (ADR-021) → intención hombre-muerto en la fuente WS → decisión en el núcleo (`set_laser(deseo AND no-paro)` cada tick, ADR-019) → `HiloEsp32` aislado (ADR-018/020). Verificada sin hardware con serial emulado y E2E de navegador. Falta el paso 6: prueba en la Jetson con el ESP32 y el LED reales. Firmware `hub_salidas.ino` (Fase 0) ya validado en hardware.
 
 ## ⚠️ SEGURIDAD — leer antes de conectar nada
 
@@ -176,6 +176,7 @@ Con el servidor corriendo, abre **`http://<IP-del-servidor>:8765/`** en cualquie
 - **Token + Conectar**, con indicador de color: gris = sin conectar, verde = conectado (dice si CONTROLAS o eres espectador), rojo = desconectado.
 - **Mantener pulsado** `+`/`−` mueve la articulación; al soltar (o al salir el puntero del botón, perder el foco la pestaña, u ocultarse) se detiene. Barra + número muestran la posición en vivo.
 - **⛔ PARO** grande siempre visible (corta torque: el brazo cae) y **Rearmar** (solo controlador, solo en paro). El paro funciona también como espectador.
+- **🔦 Láser** (si el servidor tiene hub ESP32): botón **hold-to-fire** — mantener = encendido, soltar = apagado. También se apaga al perder el foco la pestaña, ocultarla, cerrarla, quedarse sin datos frescos, **al enterarse de un PARO** (aunque lo pulse otro) y al rearmar; tras cualquiera de esas, hace falta **volver a pulsar** (orden fresca). El indicador de al lado muestra el estado **real** que confirma el firmware: verde = encendido confirmado, gris = apagado, ámbar = ESP32 desconectado (con el motivo). Los espectadores lo ven pero no pueden dispararlo. Con `--sin-esp32` la tarjeta no aparece.
 - **Paso** ajustable con el rango que anuncia el servidor.
 - Si la conexión se cae: la página suelta todo, marca DESCONECTADO y el watchdog del servidor congela el brazo. Reconexión manual con «Conectar».
 - Como **espectador** (ya hay controlador): controles deshabilitados con aviso; ves las posiciones en vivo y puedes dar PARO.

@@ -123,7 +123,7 @@ flowchart TD
         web["web/index.html<br/>panel del navegador"]
     end
 
-    subgraph HUB["Hub ESP32 (láser) — cableado completo (paso 4); falta el botón de la página (paso 5)"]
+    subgraph HUB["Hub ESP32 (láser) — cadena completa (pasos 1-5); falta validar en hardware (paso 6)"]
         hubmod["esp32_hub.py<br/>HiloEsp32 (serial aislado)"]
         cfge["config_esp32.py<br/>constantes del hub"]
         hubmod --> cfge
@@ -203,7 +203,7 @@ núcleo (`config_ws.py:1-5`).
 |---|---|---|
 | `config_ws.py` | Constantes **solo** de red/cámara | `WATCHDOG_MS` (`:19`), `HEARTBEAT_MS` (`:25`), `WS_HEARTBEAT_S` (`:32`), `CAMARA_*` (`:60-69`) |
 | `camara.py` | Captura de webcam en hilo aislado (detección, buffer JPEG, reintentos) | `HiloCamara` (`:128`), `detectar_camaras()` (`:64`) |
-| `web/index.html` | Panel de teleoperación autocontenido (HTML+CSS+JS, sin dependencias); incluye la fila de cámara de la fase (b): selector, re-escaneo y toggle «ocultar video» | protocolo JSON (`:204-206`), fila de cámara (HTML `:174-181`, JS `:369-478`) |
+| `web/index.html` | Panel de teleoperación autocontenido (HTML+CSS+JS, sin dependencias); incluye la fila de cámara de la fase (b) y el botón hold-to-fire del láser con su indicador de estado real | protocolo JSON (`:234-237`), fila de cámara (HTML `:192-199`, JS `:378-520`), láser (HTML `:204-213`, JS `:790-846`) |
 
 ### Hub ESP32 (láser — Fase 1; hoy la salida es un LED)
 
@@ -213,13 +213,14 @@ núcleo (`config_ws.py:1-5`).
 | `esp32_hub.py` | `HiloEsp32`: dueño exclusivo del serie del ESP32, patrón `HiloCamara` | API no bloqueante `set_laser/estado/detener` (`:140-155`), detección por PING→PONG (`:369`), heartbeat = estado deseado (`:254`), silencio→desconexión (`:260`) |
 | `esp32/hub_salidas/hub_salidas.ino` (fuera del repo, junto al proyecto) | Firmware Fase 0 (validado en hardware): watchdog 1 s, latch TRIPPED, todo LOW en reset | contrato serie FIJO (BRIEF_Fase1 §2) — de dos lados |
 
-*Estado: paso 4 de la Fase 1 — cadena completa cableada SIN hardware aún:
-hub (`tests/test_esp32.py` E01-22), decisión en `bucle_control` (ADR-019,
-`tests/test_v2.py` D01-06), intención en `FuenteWebSocket`
-(`tests/test_ws.py` L01-09) y servidor (mensaje `"laser"` solo-controlador,
-telemetría real en el broadcast, `--sin-esp32`, apagado ordenado — ADR-020,
-`tests/test_ws.py` S01-06, incluida la cadena clic-WS→serial simulado).
-Faltan: botón en la página (paso 5) y validación en hardware (paso 6).*
+*Estado: paso 5 de la Fase 1 — la cadena está COMPLETA de la pantalla al
+cable, verificada sin hardware: hub (`tests/test_esp32.py` E01-22), decisión
+en `bucle_control` (ADR-019, `tests/test_v2.py` D01-06), intención en
+`FuenteWebSocket` (`tests/test_ws.py` L01-09), servidor (ADR-020,
+`tests/test_ws.py` S01-09) y página (botón hold-to-fire + indicador del
+estado real — ADR-021, E2E de navegador contra el firmware emulado). Falta
+la validación en hardware con el ESP32 y el LED reales (paso 6, §6 del
+BRIEF).*
 
 ---
 
@@ -444,15 +445,15 @@ Detalles anclados al código:
   (`servidor_ws.py:341`), con validación de tipos para que `{"dir":true}` o
   `{"active":"false"}` no muevan el brazo al revés (`servidor_ws.py:377-386`).
 - Publicación de estado ~10 Hz: `publicar_estado()` (`servidor_ws.py:526`).
-- Lado navegador: envío de control en `presionar()` (`web/index.html:711`) y
-  recepción de estado en `alRecibirEstado()` (`web/index.html:783`).
+- Lado navegador: envío de control en `presionar()` (`web/index.html:773`) y
+  recepción de estado en `alRecibirEstado()` (`web/index.html:908`).
 
 ### Camino del video (carril aparte, nunca cruza el control)
 
 ```
 webcam USB → HiloCamara.read() → cv2.imencode(JPEG) → buffer con lock            [camara.py:228]
   → GET /camara?s=<token_sesión> → stream MJPEG (multipart/x-mixed-replace)       [servidor_ws.py:163]
-  → <img id="video"> en la página                                                 [web/index.html:171]
+  → <img id="video"> en la página                                                 [web/index.html:189]
 ```
 
 Seguridad visual: si la cámara pierde señal, el hilo **limpia el buffer**
@@ -566,7 +567,7 @@ actual ya deja preparados los puntos de entrada:
   constantes ayuda: el hardware ya está aislado en `config.py`.
 - **Cámara** → la fase (b) está ENTREGADA (pendiente de primera prueba en la
   Jetson): selector, re-escaneo y toggle «ocultar video» en la página
-  (`web/index.html:369-478`), sobre los mensajes WS
+  (`web/index.html:378-520`), sobre los mensajes WS
   `camara`/`reescanear_camaras` de la fase (a) — el servidor no cambió.
   Queda WebRTC como optimización futura de latencia (README §Próximo).
 

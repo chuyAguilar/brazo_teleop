@@ -33,6 +33,7 @@
 | [ADR-018](#adr-018) | Serial del ESP32 en hilo daemon aislado; el estado deseado ES el heartbeat |
 | [ADR-019](#adr-019) | La DECISIÓN del láser vive en `bucle_control` (AND con el paro), reafirmada en cada tick |
 | [ADR-020](#adr-020) | Láser en el servidor: mensaje solo-controlador, hub tolerante al arranque, telemetría del estado REAL |
+| [ADR-021](#adr-021) | El botón del láser es hold-to-fire y el indicador muestra el estado REAL, no la intención |
 
 ---
 
@@ -192,7 +193,7 @@ parezca video en vivo (`camara.py:172-183`).
   fiable), porque los navegadores no siempre disparan `error` al cortarse un
   MJPEG (`servidor_ws.py:534-540`, `web/index.html:827-841`).
 - ✅ La UI de cámara de la fase (b) — selector, re-escaneo y toggle «ocultar
-  video» (`web/index.html:369-478`) — se montó **sin tocar el servidor**: usa
+  video» (`web/index.html:378-520`) — se montó **sin tocar el servidor**: usa
   los mensajes `camara`/`reescanear_camaras` y las difusiones `camaras` ya
   existentes; el toggle es 100 % local (guard `videoOculto` en
   `intentarVideo()`), disponible también para espectadores.
@@ -565,6 +566,46 @@ la página.
   error — `--sin-esp32` lo silencia del todo.
 - ⚠️ La página vieja (sin fase 1) ignora `laser`/`laser_disponible`: no
   hay ruptura de protocolo, pero tampoco botón — el paso 5 la actualiza.
+
+---
+
+## ADR-021
+### El botón del láser es hold-to-fire y el indicador muestra el estado REAL, no la intención
+
+**Contexto.** Un botón de encendido/apagado por conmutación (toggle) deja el
+láser encendido si el operador cierra la pestaña, pierde la red o
+simplemente se distrae — y en remoto nadie está al lado del brazo. Además,
+pintar "encendido" porque *pedimos* encenderlo es mentir: entre la página y
+el LED hay una red, un servidor, un puerto serie y un firmware.
+
+**Decisión.** El botón es **hold-to-fire**, exactamente el patrón de los
+controles de movimiento: `pointerdown` manda `{laser,active:true}` y
+`pointerup`/`pointercancel`/`pointerleave` mandan `active:false`
+(`web/index.html:presionarLaser/soltarLaser`). El láser viaja **en el mismo
+saco** que los controles: `soltarTodoLocal()` lo suelta también, así que
+todo lo que ya soltaba los controles — perder el foco, ocultar la pestaña,
+`pagehide`, datos viejos (>1,5 s), rearmar, y **enterarse de un PARO por el
+broadcast** — apaga el láser sin esperar a que el operador suelte el botón.
+El indicador se pinta **solo** con la telemetría del hub
+(`laser_confirmado` del `STATUS` del firmware): verde = encendido
+confirmado, gris = apagado, ámbar = ESP32 desconectado (con el motivo real
+en la línea de detalle). `laser_disponible` de la bienvenida decide si la
+tarjeta existe: con `--sin-esp32` no se pinta nada.
+
+**Consecuencias.**
+- ✅ Soltar el botón, cambiar de ventana, cerrar la pestaña o perder la red
+  apagan el láser. Sumado al hombre-muerto del servidor y al watchdog del
+  ESP32, hay tres capas que convergen en "apagado".
+- ✅ El operador nunca ve "encendido" si el LED no lo está: si el ESP32 se
+  cae con el botón pulsado, el indicador pasa a ámbar en <1 s.
+- ✅ Los espectadores ven el estado real (tarjeta visible, botón
+  deshabilitado): útil para vigilar sin poder disparar.
+- ⚠️ Con el ESP32 caído el botón sigue habilitado a propósito (el hub
+  reconecta solo en ~2 s y la intención debe poder llegar); es el
+  indicador, no el botón, quien dice la verdad.
+- ⚠️ Mantener pulsado NO sobrevive a un congelado del watchdog: al
+  recuperarse hay que soltar y volver a pulsar (orden fresca). Es la misma
+  regla que ya rige para los controles de movimiento.
 
 ---
 
