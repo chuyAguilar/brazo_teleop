@@ -57,6 +57,18 @@ MAX_ESPECTADORES = 5
 # posición segura antes de apagar).
 PAUSA_APAGADO_S = 3.0
 
+# --- Modo pose (Fase 2: brazo líder remoto) ---
+
+# Tope del delta POR TICK que la fuente emite en modo pose. Es el límite de
+# VELOCIDAD del seguimiento del líder: máx = POSE_TOPE_POR_TICK × hz
+# (a 15 Hz, 6.0 ⇒ ~90 u/s: todo el rango de una articulación en ~2 s).
+# Es la red de seguridad contra un movimiento brusco del líder (o soltarlo
+# y que caiga por gravedad): el follower lo persigue GRADUALMENTE, nunca de
+# golpe. El núcleo aplica ADEMÁS correa, clamp y max_relative_target — esto
+# solo define qué tan rápido se persigue la pose. Ajustar en hardware
+# (paso 5 de la Fase 2) si el seguimiento se siente lento o brusco.
+POSE_TOPE_POR_TICK = 6.0
+
 # --- Cámara (paso 4) ---
 # Regla #1: el video NUNCA afecta al control. Valores modestos a propósito:
 # el stream pasa por el túnel (a veces con datos móviles). Ajustables aquí.

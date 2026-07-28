@@ -1129,11 +1129,201 @@ async def s09():
         "el paro del controlador sí debía contar como latido"
 
 
+# ---------------------------------------------------------------------------
+# P) modo pose (Fase 2, paso 2): el líder manda POSES; la fuente las vuelve
+#    deltas acotados y el núcleo aplica toda la seguridad
+# ---------------------------------------------------------------------------
+
+from config_ws import POSE_TOPE_POR_TICK
+
+
+def estado_con(objetivo):
+    """EstadoBrazo con objetivo dado (posiciones = objetivo, sin paro)."""
+    return EstadoBrazo(posiciones=dict(objetivo), objetivo=dict(objetivo),
+                       paro=False)
+
+
+@caso("P01 pose fresca → deltas hacia ella, acotados al tope de velocidad")
+async def p01():
+    f = fuente_viva()
+    assert f.set_objetivo_pose({"shoulder_pan": 50.0, "gripper": 20.0}) is None
+    cmd = f.sondear(estado_con({"shoulder_pan": 0.0, "gripper": 18.5}))
+    # 50 unidades de distancia → recortado al tope (límite de velocidad)
+    assert cmd.deltas["shoulder_pan"] == POSE_TOPE_POR_TICK, cmd.deltas
+    # 1.5 unidades → delta exacto (sin recorte)
+    assert abs(cmd.deltas["gripper"] - 1.5) < 1e-9, cmd.deltas
+    # hacia ABAJO también se acota
+    assert f.set_objetivo_pose({"shoulder_pan": -80.0}) is None
+    cmd = f.sondear(estado_con({"shoulder_pan": 0.0}))
+    assert cmd.deltas["shoulder_pan"] == -POSE_TOPE_POR_TICK, cmd.deltas
+    # pose alcanzada → sin delta (no hay ruido residual)
+    assert f.set_objetivo_pose({"shoulder_pan": 25.0}) is None
+    cmd = f.sondear(estado_con({"shoulder_pan": 25.0}))
+    assert "shoulder_pan" not in cmd.deltas, cmd.deltas
+
+
+@caso("P02 validación estricta con rechazo TOTAL; la pose previa no se toca")
+async def p02():
+    f = fuente_viva()
+    assert f.set_objetivo_pose({"shoulder_pan": 10.0}) is None
+    for mala, espera in [
+        (None, "objeto"), ("x", "objeto"), ([], "objeto"), ({}, "objeto"),
+        ({"noexiste": 1.0}, "desconocido"),
+        ({"shoulder_pan": float("nan")}, "finito"),
+        ({"shoulder_pan": float("inf")}, "finito"),
+        ({"shoulder_pan": True}, "finito"),
+        ({"shoulder_pan": "10"}, "finito"),
+        ({"shoulder_pan": 5.0, "elbow_flex": float("nan")}, "finito"),
+    ]:
+        err = f.set_objetivo_pose(mala)
+        assert err and espera in err, (mala, err)
+    # la pose VÁLIDA anterior sigue vigente (un mensaje inválido = cero efectos)
+    cmd = f.sondear(estado_con({"shoulder_pan": 0.0}))
+    assert cmd.deltas.get("shoulder_pan") == min(10.0, POSE_TOPE_POR_TICK), \
+        cmd.deltas
+
+
+@caso("P03 precedencia: pose fresca IGNORA los botones; pose rancia los devuelve")
+async def p03():
+    f = fuente_viva(watchdog_ms=150)
+    f.set_control("gripper", 1, True)      # botón mantenido
+    cmd = f.sondear(estado_con({"gripper": 0.0, "shoulder_pan": 0.0}))
+    assert cmd.deltas.get("gripper") == 1.0, "el botón debía funcionar sin pose"
+    assert f.set_objetivo_pose({"shoulder_pan": 3.0}) is None
+    cmd = f.sondear(estado_con({"gripper": 0.0, "shoulder_pan": 0.0}))
+    assert "gripper" not in cmd.deltas, \
+        f"con pose fresca el botón debía ignorarse: {cmd.deltas}"
+    assert abs(cmd.deltas["shoulder_pan"] - 3.0) < 1e-9, cmd.deltas
+    # la pose envejece con el controlador aún vivo (latido justo antes)
+    time.sleep(0.2)
+    f.latido()
+    cmd = f.sondear(estado_con({"gripper": 0.0, "shoulder_pan": 0.0}))
+    assert f._pose is None, "la pose rancia debía borrarse"
+    assert cmd.deltas.get("gripper") == 1.0, \
+        f"con la pose rancia el botón debía volver: {cmd.deltas}"
+    assert "shoulder_pan" not in cmd.deltas, cmd.deltas
+
+
+@caso("P04 watchdog total: pose limpiada; al volver a latir NO resucita")
+async def p04():
+    f = fuente_viva(watchdog_ms=120)
+    assert f.set_objetivo_pose({"shoulder_pan": 40.0}) is None
+    assert f.sondear(estado_con({"shoulder_pan": 0.0})).deltas, "debía seguir la pose"
+    time.sleep(0.2)                        # nadie habla: watchdog vencido
+    cmd = f.sondear(estado_con({"shoulder_pan": 0.0}))
+    assert f._pose is None, "el congelado debía borrar la pose"
+    assert not any(m == "shoulder_pan" and d > 0 for m, d in cmd.deltas.items()), \
+        f"deltas hacia la pose vieja tras el watchdog: {cmd.deltas}"
+    f.latido()                             # el controlador vuelve
+    cmd = f.sondear(estado_con({"shoulder_pan": 0.0}))
+    assert "shoulder_pan" not in cmd.deltas, \
+        "la pose vieja resucitó tras recuperarse el watchdog"
+
+
+@caso("P05 paro/desconexión/conexión/soltar_todo borran la pose (pines directos)")
+async def p05():
+    # pines SIN sondeos intermedios (lección de L04: un sondeo no-vivo
+    # limpia incondicionalmente y enmascararía estos borrados)
+    f = fuente_viva()
+    f.set_objetivo_pose({"shoulder_pan": 10.0})
+    f.pedir_paro()
+    assert f._pose is None, "pedir_paro() debía borrar la pose ÉL MISMO"
+    f.set_objetivo_pose({"shoulder_pan": 10.0})
+    f.controlador_desconectado()
+    assert f._pose is None, "controlador_desconectado() debía borrarla"
+    f.set_objetivo_pose({"shoulder_pan": 10.0})
+    f.controlador_conectado()
+    assert f._pose is None, "controlador_conectado() no debe heredar pose ajena"
+    f.set_objetivo_pose({"shoulder_pan": 10.0})
+    f.soltar_todo()
+    assert f._pose is None, "soltar_todo() debía borrarla"
+
+
+@caso("P06 el stream de poses ES el heartbeat (sin pings no hay congelado)")
+async def p06():
+    f = fuente_viva(watchdog_ms=150)
+    # 0.4 s en total SIN ningún ping: solo poses
+    for _ in range(5):
+        assert f.set_objetivo_pose({"shoulder_pan": 30.0}) is None
+        time.sleep(0.08)
+        cmd = f.sondear(estado_con({"shoulder_pan": 0.0}))
+        assert cmd.deltas.get("shoulder_pan") == POSE_TOPE_POR_TICK, \
+            "el stream de poses debía mantener vivo el control"
+
+
+@caso("P07 núcleo real: el follower converge a la pose acotado y el paro corta")
+async def p07():
+    ctl = ControlConHub()
+    try:
+        f = ctl.fuente
+        f.controlador_conectado()
+        # stream a ~30 Hz hacia +30 en shoulder_pan
+        fin = time.monotonic() + 3.5
+        while time.monotonic() < fin:
+            f.set_objetivo_pose({"shoulder_pan": 30.0})
+            await asyncio.sleep(0.03)
+            if abs(stub_state.state["fisica_pos"]["shoulder_pan"] - 30.0) < 0.5:
+                break
+        assert abs(stub_state.state["fisica_pos"]["shoulder_pan"] - 30.0) < 0.5, \
+            f"no convergió: {stub_state.state['fisica_pos']['shoulder_pan']}"
+        # velocidad acotada: ningún salto del objetivo mayor al tope
+        objetivos = [a["shoulder_pan.pos"] for a in stub_state.state["acciones"]]
+        saltos = [abs(b - a) for a, b in zip(objetivos, objetivos[1:])]
+        assert max(saltos) <= POSE_TOPE_POR_TICK + 1e-6, \
+            f"salto mayor al tope de velocidad: {max(saltos)}"
+        # PARO con el stream vivo: el movimiento muere aunque sigan poses
+        f.pedir_paro()
+        await asyncio.sleep(0.1)
+        n_acciones = len(stub_state.state["acciones"])
+        fin = time.monotonic() + 0.4
+        while time.monotonic() < fin:
+            f.set_objetivo_pose({"shoulder_pan": -30.0})
+            await asyncio.sleep(0.03)
+        assert len(stub_state.state["acciones"]) == n_acciones, \
+            "el núcleo siguió mandando acciones en paro con stream de poses"
+    finally:
+        ctl.cerrar()
+
+
+@caso("P08 E2E por sockets: objetivo mueve, espectador no puede, valida y late")
+async def p08():
+    async with Entorno() as env, aiohttp.ClientSession() as s:
+        ws, _ = await conectar(s, env, query_token=TOKEN)
+        ws_esp, b2 = await conectar(s, env, query_token=TOKEN)
+        assert b2["rol"] == "espectador"
+
+        # el espectador NO puede mandar poses
+        await ws_esp.send_json({"type": "objetivo",
+                                "pos": {"shoulder_pan": 50.0}})
+        err = await drenar_hasta(ws_esp, lambda d: d.get("type") == "error")
+        assert err and "solo lectura" in err["msg"], err
+
+        # validación por el socket real
+        await ws.send_json({"type": "objetivo", "pos": {"martillo": 1.0}})
+        err = await drenar_hasta(ws, lambda d: d.get("type") == "error")
+        assert err and "desconocido" in err["msg"], err
+
+        # stream de poses SIN pings: mueve y hace de heartbeat
+        antes = env.pos("shoulder_pan")
+        fin = time.monotonic() + 2.5
+        while time.monotonic() < fin and env.pos("shoulder_pan") < 14.5:
+            await ws.send_json({"type": "objetivo",
+                                "pos": {"shoulder_pan": 15.0}})
+            await asyncio.sleep(0.03)
+        assert env.pos("shoulder_pan") > antes + 10, \
+            f"el follower no siguió la pose: {env.pos('shoulder_pan')}"
+        # sin watchdog disparado en todo el stream (era el heartbeat)
+        assert env.fuente._watchdog_disparado is False
+        await ws.close()
+        await ws_esp.close()
+
+
 async def principal():
     for prueba in (w01, w02, w03, w04, w05, w06, w07, w08, w09, w10, w11,
                    w12, w13, w14, w15, w16,
                    l01, l02, l03, l04, l05, l06, l07, l08, l09,
-                   s01, s02, s03, s04, s05, s06, s07, s08, s09):
+                   s01, s02, s03, s04, s05, s06, s07, s08, s09,
+                   p01, p02, p03, p04, p05, p06, p07, p08):
         await prueba()
     print()
     print(f"{len(PASADAS)}/{len(PASADAS) + len(FALLAS)} casos PASS")

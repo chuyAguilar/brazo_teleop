@@ -19,6 +19,11 @@ Seguridad:
   limpiezas hombre-muerto, la decisión en bucle_control (AND con el paro) y
   el I/O serie en HiloEsp32 (aislado, opcional: --sin-esp32). La telemetría
   del broadcast trae el estado REAL confirmado por el firmware.
+- MODO POSE (Fase 2, líder remoto): el cliente del líder manda
+  {"type":"objetivo","pos":{motor:valor}} a ~30 Hz (solo controlador, con
+  identidad); la fuente lo convierte en deltas acotados hacia la pose y el
+  núcleo aplica TODA la seguridad física. El stream es el heartbeat; con
+  pose fresca los botones se ignoran (ADR-022).
 - Bind por defecto a 127.0.0.1; exponer al tailnet requiere --host explícito.
 - Cierre limpio: Ctrl+C -> el bucle de control termina -> disconnect
   (torque off). ANTES DE APAGAR, deja el brazo en posición segura: en
@@ -400,6 +405,16 @@ async def _procesar_mensaje(ws, rol, texto, fuente: FuenteWebSocket,
                                        f"(recibido {activo!r})"})
             return
         error = fuente.set_control(datos.get("motor"), int(direccion), activo)
+        if error:
+            await ws.send_json({"type": "error", "msg": error})
+    elif tipo == "objetivo":
+        # Pose ABSOLUTA del líder (Fase 2): {"pos": {motor: valor}}. SOLO el
+        # controlador con identidad vigente llega aquí — un espectador (el
+        # navegador de video) jamás manda poses. La validación estricta con
+        # rechazo total vive en la fuente; el stream de poses ES el
+        # heartbeat del líder (cada pose válida alimenta el hombre-muerto).
+        # Sin print: llega a ~30 Hz.
+        error = fuente.set_objetivo_pose(datos.get("pos"))
         if error:
             await ws.send_json({"type": "error", "msg": error})
     elif tipo == "laser":

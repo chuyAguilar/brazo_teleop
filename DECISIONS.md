@@ -34,6 +34,7 @@
 | [ADR-019](#adr-019) | La DECISIÓN del láser vive en `bucle_control` (AND con el paro), reafirmada en cada tick |
 | [ADR-020](#adr-020) | Láser en el servidor: mensaje solo-controlador, hub tolerante al arranque, telemetría del estado REAL |
 | [ADR-021](#adr-021) | El botón del láser es hold-to-fire y el indicador muestra el estado REAL, no la intención |
+| [ADR-022](#adr-022) | Modo pose (líder remoto): pose→deltas acotados reusando el núcleo, con precedencia sobre los botones |
 
 ---
 
@@ -606,6 +607,64 @@ tarjeta existe: con `--sin-esp32` no se pinta nada.
 - ⚠️ Mantener pulsado NO sobrevive a un congelado del watchdog: al
   recuperarse hay que soltar y volver a pulsar (orden fresca). Es la misma
   regla que ya rige para los controles de movimiento.
+
+---
+
+## ADR-022
+### Modo pose (líder remoto): pose→deltas acotados reusando el núcleo, con precedencia sobre los botones
+
+**Contexto (Fase 2).** Un brazo líder físico en la máquina del operador
+remoto manda su pose por WebSocket y el follower debe seguirla. Reescribir
+la seguridad para esta modalidad (o mandar posiciones "directas" al bus)
+habría duplicado — o esquivado — las cinco capas del núcleo.
+
+**Decisión.**
+- El cliente manda POSES ABSOLUTAS (`{"type":"objetivo","pos":{motor:v}}`,
+  solo el controlador con identidad vigente, a ~30 Hz) y la conversión vive
+  en `FuenteWebSocket`: `deltas[m] = pose[m] − estado.objetivo[m]`,
+  **acotados a `POSE_TOPE_POR_TICK`** (config_ws) — ese tope ES el límite
+  de velocidad del seguimiento (tope × hz; 6.0 a 15 Hz ≈ 90 u/s). El núcleo
+  aplica después, sin cambios, correa, clamp, guardia de dirección,
+  `max_relative_target` y PARO: si el líder salta (o el operador lo suelta
+  y cae por gravedad), el follower lo persigue gradual y acotado, jamás de
+  golpe.
+- **El stream de poses ES el heartbeat**: cada pose válida refresca el
+  hombre-muerto (como `set_control`). Sin poses ni otros mensajes en
+  `watchdog_ms` → congelado normal (torque activo).
+- **Pose "fresca" = recibida dentro de la ventana del watchdog.** Con pose
+  fresca los botones se IGNORAN (una sola modalidad de control a la vez);
+  una pose rancia se BORRA en el propio sondeo — no puede resucitar más
+  tarde ni dejar los botones bloqueados para siempre. Los `_activos` no se
+  tocan al entrar la pose: si el stream muere, un botón aún mantenido
+  vuelve a actuar (determinista y documentado).
+- **Limpieza como `_activos`**: paro, desconexión, conexión nueva,
+  soltar_todo y el bloque no-vivo borran la pose. En el paro, si el líder
+  sigue vivo su PRÓXIMA pose (~33 ms) la repone — eso es control activo
+  con el núcleo ignorando deltas durante el paro, no un residuo. NO se
+  borra en `pedir_rearmar()` (a diferencia del láser): una pose en vuelo
+  que cruce un paro caduca sola por la ventana de frescura (≤500 ms),
+  mientras que un rearme real llega segundos o minutos después; el láser
+  necesitó ese borrado porque su intención NO caduca por tiempo de mensaje
+  sino por reafirmación.
+- **Validación estricta con rechazo TOTAL** en la fuente (patrón
+  `set_control`): un motor desconocido o un valor no-finito descarta la
+  pose entera y responde error — un bug de calibración debe gritar al
+  primer mensaje, no mover 5 de 6 articulaciones. Un mensaje inválido no
+  toca la pose previa.
+
+**Consecuencias.**
+- ✅ Cero cambios en `nucleo.py`: la modalidad nueva hereda las cinco capas
+  (ADR-001/002 pagan de nuevo).
+- ✅ El navegador (espectador) no puede mandar poses: guardia de identidad
+  + rol de la Fase 1 tal cual.
+- ✅ Botones y pose no se pisan: la precedencia es determinista y por
+  frescura, sin flags de modo que puedan quedarse pegados.
+- ⚠️ `POSE_TOPE_POR_TICK` es EL parámetro de sensación (lag vs latigazo):
+  se ajusta en hardware (paso 5 de la Fase 2) y su valor por defecto (6.0)
+  es deliberadamente conservador.
+- ⚠️ Si el cliente del líder manda poses a menos de ~2 Hz (ventana del
+  watchdog de 500 ms), el seguimiento parpadea entre pose y congelado: el
+  stream debe correr a ≥10 Hz (30 Hz recomendado).
 
 ---
 

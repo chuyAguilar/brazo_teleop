@@ -124,6 +124,7 @@ giro continuo sin topes (`config.py:95-100`).
 | `MENSAJE_MAX_BYTES` | 1024 | Tope de tamaño de mensaje WS |
 | `MAX_ESPECTADORES` | 5 | Espectadores simultáneos |
 | `PAUSA_APAGADO_S` | 3 | Aviso antes de soltar torque al apagar |
+| `POSE_TOPE_POR_TICK` | 6.0 | Modo pose (Fase 2): delta máx. por tick hacia la pose del líder = LÍMITE DE VELOCIDAD del seguimiento (× hz) |
 | `CAMARA_ANCHO × ALTO` | 640 × 480 | Resolución del video |
 | `CAMARA_FPS` | 15 | Cuadros por segundo |
 | `CAMARA_CALIDAD_JPEG` | 70 | Calidad JPEG (baja = menos datos móviles) |
@@ -209,6 +210,15 @@ después de cualquier cambio grande.
     `sondear()`. Tras un paro: solo enciende una orden POSTERIOR AL REARME
     (garantizado por el orden TCP de la conexión del controlador). →
     ADR-019, `fuente_ws.py`, `tests/test_ws.py` L09.
+16. **El stream de poses del líder ES el heartbeat, y la pose sigue las
+    reglas hombre-muerto de `_activos`** (Fase 2): fresca = dentro de la
+    ventana del watchdog; rancia se borra en el propio sondeo;
+    paro/desconexión/conexión/soltar_todo/no-vivo la borran. Con pose
+    fresca los botones se IGNORAN (una sola modalidad — ADR-022).
+    `POSE_TOPE_POR_TICK` acota cada delta: es el límite de velocidad del
+    seguimiento; el núcleo aplica además TODAS sus capas (la fuente jamás
+    manda posiciones al bus). →
+    `fuente_ws.py:set_objetivo_pose/sondear`, `tests/test_ws.py` P01-P08.
 
 ---
 
@@ -233,6 +243,7 @@ después de cualquier cambio grande.
 | El guard de autoridad (`manda`) | `servidor_ws.py:_procesar_mensaje` | Es `rol == "controlador" **and** ws is estado.controlador`: la identidad, no el rol capturado al conectar (que no caduca). Si lo reduces al rol local, un frame en vuelo de un controlador ya relevado puede encender el láser / mover el brazo / mantenerle vivo el watchdog bajo el operador nuevo. El PARO se acepta de todos, pero con `es_controlador=manda` para no falsear el hombre-muerto. |
 | El `finally` de `main()` | `servidor_ws.py` | Corre con el brazo YA conectado: nada ahí puede lanzar antes de `brazo.desconectar()`. `hilo.join()` sobre un hilo no arrancado lanza `RuntimeError` y abortaría la limpieza entera (brazo rígido) — por eso `hilo is not None and hilo.is_alive()`. Todo lo que se cree tras `brazo.conectar()` va DENTRO del try. |
 | El botón del láser de la página | `web/index.html` (`presionarLaser`/`soltarLaser`/`pintarLaser`) | Es HOLD-TO-FIRE: si lo conviertes en toggle, cerrar la pestaña deja el láser encendido. `soltarTodoLocal()` DEBE seguir soltándolo (es lo que lo apaga al enterarse de un PARO, al perder foco, al ocultar la pestaña y con datos viejos). El indicador se pinta SOLO con la telemetría (`laser.encendido`), nunca con `laserPulsado`: pintar la intención sería mentir. → ADR-021. |
+| El modo pose (`set_objetivo_pose`/`sondear`) | `fuente_ws.py`, `config_ws.py:POSE_TOPE_POR_TICK` | La fuente emite DELTAS acotados, JAMÁS posiciones absolutas al núcleo ni al bus — quitar el tope convierte un salto del líder (o soltarlo) en un latigazo limitado solo por la correa y `max_relative_target`. La frescura de la pose usa la MISMA ventana del watchdog: si le das ventana propia, revisa que una pose rancia no bloquee los botones ni resucite. El mensaje `objetivo` va tras la guardia de identidad (`manda`), como todo lo que mueve. |
 | La intención del láser en la fuente (`_laser_pedido`) | `fuente_ws.py` | Toda limpieza de `_activos` debe limpiar TAMBIÉN `_laser_pedido` (paro, watchdog, desconexión, conexión nueva, soltar_todo) MÁS `pedir_rearmar()` — invariante 15. La de `pedir_paro()` impide revivir al rearmar; la de `pedir_rearmar()` cierra la carrera del ON en vuelo que cruza un paro ajeno: NO las quites "porque el núcleo ya hace AND con paro" (el AND protege DURANTE el paro; los borrados protegen DESPUÉS del rearme). `set_laser_pedido` refresca `_ultimo_mensaje` como cualquier mando. Las pruebas L04/L08/L09 pinnean cada borrado SIN sondeos intermedios (un sondeo no-vivo limpia y enmascararía mutaciones); los 4 borrados están verificados por mutación. |
 
 ---

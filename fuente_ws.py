@@ -22,16 +22,27 @@ rearmar. La de pedir_rearmar() cierra la carrera del ON en vuelo que cruza
 un paro ajeno (ver su docstring): tras un paro, orden POSTERIOR AL REARME
 o nada.
 
+MODO POSE (Fase 2, líder remoto): `set_objetivo_pose()` guarda la última
+pose ABSOLUTA del líder; sondear() la convierte en deltas hacia ella
+(`pose − objetivo`, acotados a POSE_TOPE_POR_TICK: el límite de velocidad
+del seguimiento). El stream de poses ES el heartbeat. Mientras haya pose
+FRESCA (≤ ventana del watchdog) los botones se IGNORAN — una sola
+modalidad de control a la vez (ADR-022); pose rancia se borra y los
+botones vuelven. La pose se limpia en los mismos puntos que `_activos`
+(paro, watchdog, desconexión, conexión nueva, soltar_todo): un stream
+viejo jamás reanima el movimiento.
+
 Toda la seguridad física (clamp, correa, guardia de dirección,
 max_relative_target, paro/rearme) la aplica bucle_control: esta fuente solo
 produce Comandos, nunca toca el robot.
 """
 
+import math
 import threading
 import time
 
 from config import MOTORES, PASO_INICIAL, PASO_MAX, PASO_MIN
-from config_ws import WATCHDOG_MS
+from config_ws import POSE_TOPE_POR_TICK, WATCHDOG_MS
 from nucleo import Comando, EstadoBrazo, FuenteDeComandos
 
 
@@ -42,6 +53,8 @@ class FuenteWebSocket(FuenteDeComandos):
         self._activos: set = set()          # {(motor, direccion)}
         self._laser_pedido = False          # intención del láser (hombre-muerto,
         #                                     mismas limpiezas que _activos)
+        self._pose = None                   # última pose del líder (modo pose,
+        self._pose_ts = 0.0                 #  Fase 2); mismas limpiezas
         self._paro = False
         self._rearmar = False
         self._salir = False
@@ -62,6 +75,7 @@ class FuenteWebSocket(FuenteDeComandos):
             self._hay_controlador = True
             self._activos.clear()
             self._laser_pedido = False  # un controlador nuevo no hereda nada
+            self._pose = None           # ...ni una pose ajena
             self._ultimo_mensaje = time.monotonic()
             self._watchdog_disparado = False
 
@@ -74,6 +88,7 @@ class FuenteWebSocket(FuenteDeComandos):
             self._hay_controlador = False
             self._activos.clear()
             self._laser_pedido = False  # el láser no sobrevive a su operador
+            self._pose = None           # la pose tampoco
             self._ultimo_mensaje = None
 
     def latido(self) -> None:
@@ -100,6 +115,37 @@ class FuenteWebSocket(FuenteDeComandos):
             self._ultimo_mensaje = time.monotonic()
             self._activos.clear()
             self._laser_pedido = False
+            self._pose = None
+
+    def set_objetivo_pose(self, pose) -> str | None:
+        """Pose ABSOLUTA del líder (modo pose, Fase 2). Devuelve mensaje de
+        error o None, como set_control.
+
+        Validación ESTRICTA con rechazo TOTAL: si un solo motor es
+        desconocido o un solo valor no es un número finito, la pose entera
+        se descarta (fail-loud: un bug de calibración o de nombres debe
+        gritar al primer mensaje, no mover 5 de 6 articulaciones). Un
+        mensaje inválido NO toca la pose previa (sigue el mismo contrato
+        que un `control` inválido: cero efectos).
+
+        El stream de poses ES el heartbeat del líder: cada pose válida
+        refresca el watchdog, igual que set_control."""
+        if not isinstance(pose, dict) or not pose:
+            return (f"pos debe ser un objeto no vacío {{motor: valor}} "
+                    f"(recibido {type(pose).__name__})")
+        limpia = {}
+        for motor, valor in pose.items():
+            if motor not in MOTORES:
+                return f"motor desconocido: {motor!r}"
+            if isinstance(valor, bool) or not isinstance(valor, (int, float)) \
+                    or not math.isfinite(valor):
+                return f"pos[{motor!r}] debe ser un número finito (recibido {valor!r})"
+            limpia[motor] = float(valor)
+        with self._lock:
+            self._ultimo_mensaje = time.monotonic()
+            self._pose = limpia
+            self._pose_ts = time.monotonic()
+        return None
 
     def set_laser_pedido(self, activo) -> None:
         """Intención SOSTENIDA del láser (nivel, no evento): queda en True
@@ -127,6 +173,10 @@ class FuenteWebSocket(FuenteDeComandos):
             self._paro = True
             self._activos.clear()
             self._laser_pedido = False
+            # La pose también: un stream viejo no debe reanimar el
+            # movimiento tras el rearme. Si el líder sigue vivo, su PRÓXIMA
+            # pose (~33 ms) la repone — eso es control activo, no residuo.
+            self._pose = None
 
     def pedir_rearmar(self) -> None:
         """Borrar `_laser_pedido` TAMBIÉN aquí cierra una carrera real: un
@@ -207,8 +257,38 @@ class FuenteWebSocket(FuenteDeComandos):
                 if self._watchdog_disparado:
                     self._watchdog_disparado = False
                     cmd.avisos.append("Watchdog recuperado: el controlador volvió a latir.")
-                for motor, direccion in self._activos:
-                    cmd.deltas[motor] = cmd.deltas.get(motor, 0.0) + direccion * self._paso
+                # ---- modo POSE (Fase 2): precedencia sobre los botones ----
+                # "Fresca" = recibida dentro de la ventana del watchdog. El
+                # stream del líder corre a ~30 Hz, así que en operación
+                # normal siempre es fresca; si el stream muere pero el
+                # controlador sigue vivo por otros mensajes, la pose rancia
+                # se BORRA (no debe resucitar más tarde ni seguir
+                # bloqueando los botones).
+                pose_fresca = (self._pose is not None and
+                               (time.monotonic() - self._pose_ts)
+                               <= self._watchdog_s)
+                if self._pose is not None and not pose_fresca:
+                    self._pose = None
+                if pose_fresca:
+                    # Deltas HACIA la pose, acotados: POSE_TOPE_POR_TICK es
+                    # el límite de velocidad del seguimiento. El núcleo
+                    # aplica además correa, clamp, guardia de dirección y
+                    # max_relative_target — aquí no hay física, solo deseo.
+                    # Una sola modalidad a la vez: con pose fresca, los
+                    # botones se ignoran (ADR-022).
+                    for motor, valor in self._pose.items():
+                        obj = estado.objetivo.get(motor)
+                        if obj is None:
+                            continue
+                        delta = valor - obj
+                        delta = max(-POSE_TOPE_POR_TICK,
+                                    min(POSE_TOPE_POR_TICK, delta))
+                        if delta != 0.0:
+                            cmd.deltas[motor] = delta
+                else:
+                    for motor, direccion in self._activos:
+                        cmd.deltas[motor] = (cmd.deltas.get(motor, 0.0)
+                                             + direccion * self._paso)
                 # El láser solo se pide con controlador VIVO; el AND con el
                 # paro es del núcleo (ADR-019). Si esta vez consumimos un
                 # paro, _laser_pedido ya fue borrado por pedir_paro().
@@ -221,6 +301,9 @@ class FuenteWebSocket(FuenteDeComandos):
                 # volver a latir, hará falta orden fresca (cmd.laser queda
                 # en su default False).
                 self._laser_pedido = False
+                # La pose tampoco: al recuperarse el watchdog, solo un
+                # stream NUEVO del líder reanuda el seguimiento.
+                self._pose = None
                 if (self._hay_controlador and self._ultimo_mensaje is not None
                         and not self._watchdog_disparado):
                     self._watchdog_disparado = True

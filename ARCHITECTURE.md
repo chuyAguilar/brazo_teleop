@@ -57,8 +57,10 @@ class FuenteDeComandos:        # nucleo.py:69
 ```
 
 Hoy hay **dos** fuentes concretas: `FuenteTeclado` (`teclado.py:176`) y
-`FuenteWebSocket` (`fuente_ws.py:36`). Una tercera, `FuenteLeader`, es el
-lugar natural donde entrará la teleoperación líder-seguidor (§12).
+`FuenteWebSocket` (`fuente_ws.py:36`). La teleoperación líder-seguidor
+(Fase 2) NO añade una tercera: el líder vive en la máquina del operador
+remoto y entra por el **modo pose** de la propia `FuenteWebSocket`
+(mensaje `objetivo`, ADR-022) — ver §12.
 
 ---
 
@@ -186,7 +188,7 @@ núcleo (`config_ws.py:1-5`).
 | Archivo | Responsabilidad | Puntos clave |
 |---|---|---|
 | `teclado.py` | Lee stdin en crudo (funciona por SSH, sin librerías gráficas) | `FuenteTeclado` (`:176`), parseo puro `interpretar_bytes()` (`:80`) |
-| `fuente_ws.py` | Buffer thread-safe alimentado por la red + **watchdog** | `FuenteWebSocket` (`:36`), `sondear()` (`:167`), `set_laser_pedido()` (`:102`) |
+| `fuente_ws.py` | Buffer thread-safe alimentado por la red + **watchdog** + **modo pose** (Fase 2: deltas acotados hacia la pose del líder) | `FuenteWebSocket` (`:36`), `sondear()`, `set_laser_pedido()`, `set_objetivo_pose()` (validación estricta, heartbeat) |
 
 ### Aplicaciones (entrypoints)
 
@@ -371,13 +373,24 @@ vivo = (self._hay_controlador
         and self._ultimo_mensaje is not None
         and (time.monotonic() - self._ultimo_mensaje) <= self._watchdog_s)
 if vivo:
-    for motor, direccion in self._activos:
-        cmd.deltas[motor] = cmd.deltas.get(motor, 0.0) + direccion * self._paso
+    pose_fresca = (self._pose is not None
+                   and (time.monotonic() - self._pose_ts) <= self._watchdog_s)
+    if self._pose is not None and not pose_fresca:
+        self._pose = None            # una pose rancia no resucita ni bloquea
+    if pose_fresca:                  # MODO POSE (Fase 2): ignora los botones
+        for motor, valor in self._pose.items():
+            delta = valor - estado.objetivo[motor]      # hacia la pose...
+            delta = clamp(delta, ±POSE_TOPE_POR_TICK)   # ...a velocidad acotada
+            cmd.deltas[motor] = delta
+    else:                            # MODO BOTONES (fase b)
+        for motor, direccion in self._activos:
+            cmd.deltas[motor] = cmd.deltas.get(motor, 0.0) + direccion * self._paso
     cmd.laser = self._laser_pedido   # el láser solo se pide con controlador VIVO
 else:
     if self._activos:
         self._activos.clear()   # un paquete tardío NO reanuda el movimiento
     self._laser_pedido = False  # la intención del láser NO sobrevive al congelado
+    self._pose = None           # la pose tampoco
     # ... marca watchdog disparado y camina el objetivo hacia la posición real
 ```
 
@@ -555,11 +568,14 @@ La página web se abre en `http://<IP>:8765/` (la sirve el propio servidor,
 La ambición es **teleoperación líder-seguidor** y **varios brazos**. El diseño
 actual ya deja preparados los puntos de entrada:
 
-- **Control por líder** → una nueva clase `FuenteLeader(FuenteDeComandos)`. El
-  bucle no cambia: leería la pose del brazo leader (otro `SO101...` a 5V) y
-  emitiría `Comando(deltas)` hacia el objetivo del follower. Todas las capas de
-  seguridad (§5) aplicarían igual. Punto de enganche: `nucleo.py:69` (interfaz)
-  y `brazo.py` (haría falta un envoltorio del leader, análogo al del follower).
+- **Control por líder (Fase 2, EN CURSO)** → el líder está en la máquina del
+  operador REMOTO, así que no es una fuente local nueva: un cliente ligero
+  (paso 3, `cliente_lider/`) lee el líder (5V, torque apagado) con
+  `scservo_sdk` y manda `{"type":"objetivo","pos":{...}}` por WS; el **modo
+  pose** de `FuenteWebSocket` (paso 2, HECHO — ADR-022) convierte cada pose
+  en deltas acotados (`POSE_TOPE_POR_TICK`) y el bucle aplica las capas de
+  §5 sin cambios. El stream de poses es el heartbeat; con pose fresca los
+  botones del navegador se ignoran.
 - **Varios brazos** → hoy `BrazoFollower` (`brazo.py:29`) y el bucle asumen un
   solo brazo (un `ID_CALIBRACION`, un serial). Escalar implicaría parametrizar
   `config.py` por brazo (varios seriales/ids) e instanciar un `bucle_control`
