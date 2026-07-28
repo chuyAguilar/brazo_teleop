@@ -16,3 +16,6 @@ tests/salidas/
 
 # venv local del cliente ligero (lo crea instalar.bat en la máquina del operador)
 cliente_lider/.venv/
+
+# config LOCAL del operador: lleva el TOKEN — jamás se versiona
+cliente_lider/config.txt

@@ -17,30 +17,33 @@ dependencias puras-Python.
 - **PARO**: tecla `ESPACIO` en esta consola; también sirve el botón del
   navegador (espectador de video) — cualquiera puede parar.
 
-## Instalación (una vez)
+## Instalación y uso: TRES dobles clics
 
-Con Python 3.10+ instalado (el instalador automático llega en el paso 4):
+Requisito único: **Python 3.10+** de [python.org](https://www.python.org/downloads/)
+(marca **"Add python.exe to PATH"** al instalarlo).
 
-```bat
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-```
+1. **`instalar.bat`** (una sola vez): verifica Python, crea el venv local
+   `.venv` e instala las 3 dependencias — segundos, nada que compilar. Al
+   final abre `config.txt` para que pongas la **URL** y el **token**.
+2. Edita **`config.txt`** (se crea desde `config.ejemplo.txt`; vive solo en
+   tu máquina, **fuera de git** — el token jamás va en el código):
 
-## Uso
+   ```
+   url=ws://100.80.150.79:8765/ws      ← LAN/Tailscale, o wss://...trycloudflare.com/ws
+   token=EL_TOKEN_DEL_SERVIDOR
+   hz=30
+   ```
 
-Conecta el líder (5V + USB) y ejecuta — mismo código local y remoto, solo
-cambia la URL:
+3. **`correr.bat`**: conecta el líder (5V + USB), doble clic, y a operar.
+   Mismo código local y remoto — solo cambia la `url` del config.
 
-```bat
-:: LAN / Tailscale (validación local)
-.venv\Scripts\python lider_main.py --url ws://100.80.150.79:8765/ws --token EL_TOKEN
-
-:: Túnel Cloudflare (remoto) — igual, con wss://
-.venv\Scripts\python lider_main.py --url wss://xxxx.trycloudflare.com/ws --token EL_TOKEN
-```
-
-El token puede ir en la variable de entorno `BRAZO_TOKEN` en vez de
-`--token`. El video se ve aparte, en el navegador (entra como espectador).
+Extra: **`diagnostico.bat`** = modo `--solo-leer` (detecta el COM y muestra
+la pose normalizada SIN conectarse a ningún servidor) — es la herramienta
+del cross-check del paso 5 ([VALIDACION_PASO5.md](VALIDACION_PASO5.md)).
+Los `.bat` aceptan argumentos extra que van directo al cliente
+(p. ej. `correr.bat --hz 20`); la línea de comandos manual de siempre
+también funciona: `.venv\Scripts\python lider_main.py --url ... --token ...`.
+El video se ve aparte, en el navegador (entra como espectador).
 
 | Tecla | Acción |
 |---|---|

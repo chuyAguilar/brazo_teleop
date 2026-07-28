@@ -693,7 +693,16 @@ reabre el bus sin tirar el WS (manteniendo `ping` para no disparar el
 watchdog mientras tanto).
 
 **Consecuencias.**
-- ✅ Plug-and-play alcanzable (paso 4: `instalar.bat` + venv).
+- ✅ Plug-and-play HECHO (paso 4): `instalar.bat` (verifica Python 3.10+,
+  venv, 3 deps en segundos) + `correr.bat` (lee `config.txt` local — el
+  token JAMÁS en el código ni en git) + `diagnostico.bat` (--solo-leer).
+  Verificado de punta a punta en un Windows real. Lecciones grabadas en
+  los .bat: van con CRLF (`.gitattributes`; con LF cmd.exe parte los
+  tokens), TODA invocación de `%PY%` lleva `call` (con pyenv-win `python`
+  es un .bat: sin call, el control se transfiere y el instalador muere
+  en silencio), `notepad` se lanza con `start` (no bloquear), `chcp
+  65001` + `sys.stdout.reconfigure(errors="replace")` (un "⛔" no debe
+  tumbar el cliente en consolas cp850).
 - ✅ Validación local y remota con el mismo binario (BRIEF §5).
 - ⚠️ `write1ByteTxRx`/`read2ByteTxRx` del SDK son API inferida (el
   preflight solo verificó ping/read1Byte): todo protegido y con

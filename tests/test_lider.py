@@ -467,10 +467,44 @@ async def lr04():
 
 
 # ---------------------------------------------------------------------------
+# LC) config.txt del instalador (paso 4)
+# ---------------------------------------------------------------------------
+
+@caso("LC01 config.txt: BOM del Notepad, comentarios, claves raras y valores")
+async def lc01():
+    import lider_main
+    ruta = os.path.join(SCRATCH, "config_prueba.txt")
+    contenido = ("# comentario\n"
+                 "url = ws://1.2.3.4:8765/ws\n"
+                 "TOKEN=super-secreto\n"
+                 "hz=25\n"
+                 "clave_rara=x\n"
+                 "puerto=\n"           # vacío: se ignora
+                 "\n")
+    # con BOM, como lo guarda el Notepad de Windows
+    with open(ruta, "w", encoding="utf-8-sig") as f:
+        f.write(contenido)
+    try:
+        cfg = lider_main.cargar_config_txt(ruta)
+        assert cfg == {"url": "ws://1.2.3.4:8765/ws",
+                       "token": "super-secreto", "hz": "25"}, cfg
+        # línea sin '=' -> error claro con número de línea
+        with open(ruta, "w", encoding="utf-8") as f:
+            f.write("esto no es clave valor\n")
+        try:
+            lider_main.cargar_config_txt(ruta)
+            assert False, "debía fallar"
+        except ValueError as e:
+            assert ":1:" in str(e), e
+    finally:
+        os.unlink(ruta)
+
+
+# ---------------------------------------------------------------------------
 
 async def principal():
     for prueba in (ln01, ln02, ln03, lb01, lb02, lb03, lp01, lp02,
-                   lr01, lr02, lr03, lr04):
+                   lr01, lr02, lr03, lr04, lc01):
         await prueba()
     print()
     print(f"{len(PASADAS)}/{len(PASADAS) + len(FALLAS)} casos PASS")

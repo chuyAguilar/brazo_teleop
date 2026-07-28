@@ -27,6 +27,14 @@ import os
 import sys
 import time
 
+# Consolas Windows con codepage legado (cp850/cp1252): un print con "⛔" o
+# acentos NO debe tumbar el cliente. Mojibake tolerable; crash jamás.
+for _flujo in (sys.stdout, sys.stderr):
+    try:
+        _flujo.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 from bus_lider import BusLider
 from normalizacion import RUTA_CALIBRACION_DEFECTO, cargar_calibracion
 from puerto_lider import resolver_puerto_lider
@@ -36,6 +44,32 @@ HZ_DEFECTO = 30.0
 REINTENTO_WS_S = 3.0       # espera entre reconexiones al servidor
 REINTENTO_ESPECTADOR_S = 5.0   # espera cuando el rol de controlador está tomado
 REINTENTO_BUS_S = 2.0      # espera para reabrir el líder tras un replug
+
+
+def cargar_config_txt(ruta: str) -> dict:
+    """config.txt local del operador: líneas `clave=valor`, comentarios con
+    `#`. Tolerante al BOM del Notepad (utf-8-sig). Claves: url, token, hz,
+    puerto, calibracion. El token vive AQUÍ (archivo local, fuera de git),
+    jamás hardcodeado en el código ni en los .bat."""
+    conocidas = {"url", "token", "hz", "puerto", "calibracion"}
+    valores = {}
+    with open(ruta, encoding="utf-8-sig") as f:
+        for n, linea in enumerate(f, start=1):
+            linea = linea.strip()
+            if not linea or linea.startswith("#"):
+                continue
+            if "=" not in linea:
+                raise ValueError(f"{ruta}:{n}: se esperaba clave=valor: {linea!r}")
+            clave, _, valor = linea.partition("=")
+            clave = clave.strip().lower()
+            valor = valor.strip()
+            if clave not in conocidas:
+                print(f"[config] AVISO: clave desconocida {clave!r} "
+                      f"({ruta}:{n}) — se ignora")
+                continue
+            if valor:
+                valores[clave] = valor
+    return valores
 
 
 def _leer_teclas():
@@ -190,18 +224,40 @@ def main() -> int:
     p = argparse.ArgumentParser(
         description="Cliente ligero del brazo líder (Fase 2).",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    p.add_argument("--config", default=None,
+                   help="config.txt con url/token/hz (lo usa correr.bat); "
+                        "los argumentos explícitos tienen prioridad")
     p.add_argument("--url", help="ws://IP:8765/ws o wss://...trycloudflare.com/ws")
     p.add_argument("--token", default=None,
                    help="token de acceso (si falta, se usa BRAZO_TOKEN)")
-    p.add_argument("--hz", type=float, default=HZ_DEFECTO,
-                   help="frecuencia del stream de poses (10-60)")
+    p.add_argument("--hz", type=float, default=None,
+                   help=f"frecuencia del stream de poses (10-60; por defecto "
+                        f"{HZ_DEFECTO:.0f})")
     p.add_argument("--puerto", default=None,
                    help="forzar el COM del líder (por defecto: probe por protocolo)")
-    p.add_argument("--calibracion", default=RUTA_CALIBRACION_DEFECTO,
+    p.add_argument("--calibracion", default=None,
                    help="ruta del JSON de calibración del líder")
     p.add_argument("--solo-leer", dest="solo_leer", action="store_true",
                    help="imprime la pose normalizada sin conectarse (diagnóstico)")
     args = p.parse_args()
+
+    # Precedencia: CLI explícito > config.txt > defaults.
+    cfg = {}
+    if args.config:
+        try:
+            cfg = cargar_config_txt(args.config)
+        except (OSError, ValueError) as e:
+            p.error(f"no se pudo leer --config: {e}")
+    args.url = args.url or cfg.get("url")
+    args.token = args.token or cfg.get("token")
+    args.puerto = args.puerto or cfg.get("puerto")
+    args.calibracion = args.calibracion or cfg.get("calibracion") \
+        or RUTA_CALIBRACION_DEFECTO
+    if args.hz is None:
+        try:
+            args.hz = float(cfg.get("hz", HZ_DEFECTO))
+        except ValueError:
+            p.error(f"hz inválido en config: {cfg.get('hz')!r}")
 
     if not (10 <= args.hz <= 60):
         p.error("--hz debe estar entre 10 y 60 (el watchdog del servidor es "

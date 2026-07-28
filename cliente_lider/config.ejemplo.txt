@@ -1,0 +1,17 @@
+# Configuracion LOCAL del cliente del lider (correr.bat crea config.txt a
+# partir de este ejemplo). config.txt NO se versiona en git: el token vive
+# solo en tu maquina.
+
+# URL del servidor de la Jetson:
+#   - LAN / Tailscale:   ws://100.80.150.79:8765/ws
+#   - Tunel Cloudflare:  wss://xxxx.trycloudflare.com/ws
+url=ws://100.80.150.79:8765/ws
+
+# Token de acceso (el BRAZO_TOKEN con el que arranco el servidor)
+token=CAMBIA-ESTE-TOKEN
+
+# Frecuencia del stream de poses (10-60; 30 recomendado)
+hz=30
+
+# Opcional: forzar el COM del lider (normalmente se autodetecta por probe)
+# puerto=COM7

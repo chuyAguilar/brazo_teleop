@@ -631,6 +631,9 @@ brazo_teleop/
 │   ├── bus_lider.py     scservo_sdk: torque OFF, EEPROM≟JSON, lectura
 │   ├── puerto_lider.py  COM por probe (VID 1a86 + 6/6 pings)
 │   ├── red_lider.py     websocket-client: auth, stream objetivo, cierre
+│   ├── instalar.bat / correr.bat / diagnostico.bat   flujo doble-clic
+│   ├── config.ejemplo.txt  plantilla (config.txt local NO se versiona)
+│   ├── VALIDACION_PASO5.md  gate de aceptación en hardware de la Fase 2
 │   └── teleoperators/so_leader/my_awesome_leader_arm.json  calibración
 ├── tests/               suites de regresión (sin hardware; ver README)
 │   ├── stubs/           dobles: lerobot, cv2, scservo_sdk, stub_serial (ESP32)
