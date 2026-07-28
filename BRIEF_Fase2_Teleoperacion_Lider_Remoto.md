@@ -41,7 +41,7 @@ Topología: **líder + cliente en la máquina remota → internet (túnel Cloudf
 
 Carpeta autocontenida y portable. Responsabilidades:
 
-- **Resolver el puerto del líder** en Windows (COMx) por el serial/VID-PID de la placa correcta (no adivinar; si hay varios, probar por protocolo). En Windows se enumeran con `pyserial.tools.list_ports` (trae VID/PID/serial).
+- **Resolver el puerto del líder** en Windows (COMx) **por PROBE de protocolo**, NO por serial. HALLAZGO CONFIRMADO EN HARDWARE (2026-07-29): la placa correcta del líder (WCH 1a86) **genera un serial distinto en cada replug** (visto 5B90041154 / 5B90040973 / 5B7B015218), así que by-id/serial NO sirve para identificarla. Método: enumerar los COM candidatos (`pyserial.tools.list_ports`, filtrando por VID de WCH 1a86 si ayuda a acotar), y para cada uno **abrir el bus Feetech y pingear los 6 servos (IDs 1-6)**; quedarse con el puerto donde responden. Igual patrón que el hub del ESP32 (identificación por protocolo).
 - **Abrir el bus Feetech** con `scservo_sdk` a 1 Mbaud, **DESACTIVAR el torque** de los 6 servos (el líder se mueve con la mano) y confirmar que responden (ping, err=0). Recordar el voltaje: 5V.
 - **Leer las 6 posiciones** a ~20–30 Hz y **normalizarlas** con la calibración (JSON): por motor, `norm = f(raw, homing_offset, range_min, range_max)` a escala -100..100 (misma que usa el follower). wrist_roll es RANGE_M100_100 igual que los demás (ver CONTEXT.md).
 - **Transmitir por WebSocket** al servidor: autenticar con el token, y mandar `{type:"objetivo", pos:{...}}` cada ciclo (sirve también de heartbeat). Manejar reconexión.
@@ -124,6 +124,6 @@ Objetivo: que el operador pase de cero a operando con **un doble-clic / un coman
 7. (Stretch) empaquetar `.exe` con PyInstaller.
 
 **Preguntas abiertas para confirmar antes de codear el paso 2/3:**
-- Serial/VID-PID exacto de la placa correcta del líder en Windows (lo da `python -m serial.tools.list_ports -v` con el líder enchufado).
+- El serial de la placa del líder NO es estable (cambia cada replug) → el puerto se resuelve por PROBE de servos, no por serial (ver §3.1). Confirmar en Windows con `python -m serial.tools.list_ports -v` cuántos COM aparecen y su VID (WCH 1a86) para acotar candidatos.
 - Frecuencia del stream de pose (arranco con 30 Hz; el watchdog del server es 500 ms).
 - ¿Precedencia: mientras hay pose, se ignoran los botones del navegador? (recomendado sí).

@@ -8,7 +8,7 @@ Control del brazo follower, construido por capas validadas:
 - **Página web — fase (b): VALIDADA en hardware**, en producción por el **túnel Cloudflare (paso 5, validado: se controla desde el celular con datos móviles)**.
 - **Cámara (paso 4) — fase (a): VALIDADA en hardware (Jetson).** Video MJPEG de la webcam en la misma página, auto-detección y control simultáneo confirmados.
 - **Cámara — fase (b): en producción en la Jetson.** Selector de cámara, re-escaneo y toggle «ocultar video» en la página (solo cambió `web/index.html`; el servidor no se tocó).
-- **Fase 2 (teleoperación líder-seguidor remota) — paso 2 hecho (lado servidor):** mensaje `{"type":"objetivo","pos":{motor:valor}}` (solo controlador, con identidad) + **modo pose** en `FuenteWebSocket`: deltas acotados hacia la pose del líder (`POSE_TOPE_POR_TICK` = límite de velocidad), el stream de poses es el heartbeat, con pose fresca los botones se ignoran (ADR-022). El núcleo no cambió: clamp/correa/tope/PARO aplican igual. Siguen: cliente ligero en Windows (paso 3) e instalador (paso 4).
+- **Fase 2 (teleoperación líder-seguidor remota) — pasos 2 y 3 hechos:** el servidor convierte poses del líder en deltas acotados con toda la seguridad del núcleo (modo pose, ADR-022), y el **cliente ligero** ([cliente_lider/](cliente_lider/README.md), sin lerobot ni torch: 3 deps puras-Python) lee el líder (5V, sin torque), normaliza con la fórmula EXACTA de lerobot (EEPROM verificada contra el JSON al arrancar) y transmite a 30 Hz — mismo código en LAN y por el túnel. COM por probe (el serial del WCH cambia al replug). Siguen: instalador (paso 4) y validación en hardware (pasos 5-6).
 - **Fase 1 (láser por hub ESP32) — pasos 1-5 hechos, PENDIENTE de validar en hardware:** la cadena va de la pantalla al cable — botón **hold-to-fire** en la página con indicador del estado real (ADR-021) → intención hombre-muerto en la fuente WS → decisión en el núcleo (`set_laser(deseo AND no-paro)` cada tick, ADR-019) → `HiloEsp32` aislado (ADR-018/020). Verificada sin hardware con serial emulado y E2E de navegador. Falta el paso 6: prueba en la Jetson con el ESP32 y el LED reales. Firmware `hub_salidas.ino` (Fase 0) ya validado en hardware.
 
 ## ⚠️ SEGURIDAD — leer antes de conectar nada
@@ -247,6 +247,7 @@ python tests/test_v2.py      # 40 casos: núcleo + teclado + decisión del láse
 python tests/test_ws.py      # 42 casos: servidor WS (sockets reales) + láser + modo pose
 python tests/test_camara.py  # 15 casos: cámara + MJPEG
 python tests/test_esp32.py   # 22 casos: hub ESP32 (firmware emulado)
+python tests/test_lider.py   # 12 casos: cliente del líder (normalización exacta, probe, full-stack)
 ```
 
 Cada una imprime `N/N casos PASS`; crean sus dispositivos falsos
@@ -272,7 +273,8 @@ Cada una imprime `N/N casos PASS`; crean sus dispositivos falsos
 | `camara.py` | Captura de webcam en hilo dedicado, aislada del control (detección, buffer JPEG, reintentos) |
 | `config_esp32.py` | Constantes del hub ESP32 del láser (baudios, heartbeat, timeouts) |
 | `esp32_hub.py` | `HiloEsp32`: serial del ESP32 en hilo aislado (láser; Fase 1 — pendiente de cablear al servidor) |
-| `tests/` | Suites de regresión sin hardware (138 casos) + stubs de lerobot/cv2/scservo/pyserial |
+| `cliente_lider/` | Cliente ligero del líder para la máquina del operador (Fase 2; ver su README) |
+| `tests/` | Suites de regresión sin hardware (150 casos) + stubs de lerobot/cv2/scservo/pyserial |
 | `rangos_observados.json` | Generado por V1 al salir: mín/máx real por articulación |
 
 ## Próximo

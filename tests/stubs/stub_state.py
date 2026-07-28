@@ -38,6 +38,14 @@ _DEFAULTS = {
     "esp_ruido_continuo": False,  # readline devuelve basura sin fin
     "disable_fail_veces": 0,    # disable_torque() falla N veces (transitorio)
     "vitales_fail_veces": 0,    # sync_read falla N veces (transitorio)
+    # --- cliente ligero del LÍDER (Fase 2; stub scservo_sdk extendido) ---
+    "lider_puertos": {},        # ruta -> True: SOLO ahí responden los pings
+    "lider_pos": {},            # id -> Present_Position crudo (sign-mag bit 15)
+    "lider_homing": {},         # id -> Homing_Offset crudo (sign-mag bit 11)
+    "lider_read_fail": set(),   # ids cuyo read2ByteTxRx falla (transitorio)
+    "lider_open_fail": set(),   # rutas cuyo openPort falla
+    "lider_torque": [],         # escrituras (ruta, id, addr, valor)
+    "lider_write_falla": False,
     # Física simulada para la V2: la posición sigue al objetivo con vel. limitada
     "modo_fisica": False,
     "fisica_pos": {m: 0.0 for m in ["shoulder_pan", "shoulder_lift", "elbow_flex",

@@ -35,6 +35,9 @@
 | [ADR-020](#adr-020) | Láser en el servidor: mensaje solo-controlador, hub tolerante al arranque, telemetría del estado REAL |
 | [ADR-021](#adr-021) | El botón del láser es hold-to-fire y el indicador muestra el estado REAL, no la intención |
 | [ADR-022](#adr-022) | Modo pose (líder remoto): pose→deltas acotados reusando el núcleo, con precedencia sobre los botones |
+| [ADR-023](#adr-023) | Cliente del líder LIGERO (sin lerobot/torch) y con el MISMO código local y remoto |
+| [ADR-024](#adr-024) | Calibrar una vez y enviar el JSON; normalización COPIADA VERBATIM de lerobot y EEPROM verificada |
+| [ADR-025](#adr-025) | El COM del líder se resuelve por PROBE de protocolo, no por serial (el WCH lo cambia al replug) |
 
 ---
 
@@ -53,8 +56,10 @@ nunca de una fuente concreta (`nucleo.py:46-77`, `nucleo.py:206`).
 **Consecuencias.**
 - ✅ Teclado (`teclado.py:176`) y red (`fuente_ws.py:36`) comparten el mismo
   bucle sin duplicar nada.
-- ✅ El **control por líder** (ambición del proyecto) es una clase nueva
-  `FuenteLeader(FuenteDeComandos)`; el bucle no se toca.
+- ✅ El **control por líder** llegó sin tocar el bucle — aunque no como una
+  clase nueva sino como el modo pose de `FuenteWebSocket` (el líder vive en
+  la máquina remota y habla por WS; ver ADR-022/023). La predicción de que
+  el bucle no cambiaría se cumplió.
 - ⚠️ Toda fuente debe producir `Comando` bien formados; el bucle se defiende de
   basura (NaN/tipos raros) porque las fuentes futuras podrían fallar
   (`nucleo.py:393-395`).
@@ -665,6 +670,94 @@ habría duplicado — o esquivado — las cinco capas del núcleo.
 - ⚠️ Si el cliente del líder manda poses a menos de ~2 Hz (ventana del
   watchdog de 500 ms), el seguimiento parpadea entre pose y congelado: el
   stream debe correr a ≥10 Hz (30 Hz recomendado).
+
+---
+
+## ADR-023
+### Cliente del líder LIGERO (sin lerobot/torch) y con el MISMO código local y remoto
+
+**Contexto (Fase 2).** El operador remoto instala el cliente en SU Windows.
+Instalar lerobot+torch en Windows es lo que rompe la instalación (compilar,
+GPU, gigas) y NO hace falta para LEER 6 servos.
+
+**Decisión.** `cliente_lider/` usa solo TRES dependencias puras-Python
+(`pyserial`, `feetech-servo-sdk`, `websocket-client`): venv en segundos,
+sin compilar. Lee `Present_Position` con `scservo_sdk` a ~30 Hz, torque
+APAGADO (el líder se mueve con la mano, a 5V), y manda
+`{"type":"objetivo"}` — el stream ES el heartbeat. El MISMO código sirve
+local y remoto: solo cambia la URL (`ws://IP-LAN` ↔ `wss://túnel`); la
+auth va SIEMPRE por primer mensaje, nunca por query. PARO con `ESPACIO`,
+rearme con `X`, cierre limpio con `ESC`/Ctrl+C (manda `soltar_todo` y el
+servidor congela por watchdog). Reconexión sola al WS; replug del líder
+reabre el bus sin tirar el WS (manteniendo `ping` para no disparar el
+watchdog mientras tanto).
+
+**Consecuencias.**
+- ✅ Plug-and-play alcanzable (paso 4: `instalar.bat` + venv).
+- ✅ Validación local y remota con el mismo binario (BRIEF §5).
+- ⚠️ `write1ByteTxRx`/`read2ByteTxRx` del SDK son API inferida (el
+  preflight solo verificó ping/read1Byte): todo protegido y con
+  diagnóstico; se confirma en hardware en el paso 5.
+
+---
+
+## ADR-024
+### Calibrar una vez y enviar el JSON; normalización COPIADA VERBATIM de lerobot y EEPROM verificada
+
+**Contexto.** El operador remoto no debe instalar lerobot ni calibrar. La
+calibración del líder se hizo UNA vez (lerobot en la Jetson) y el JSON
+viaja con el cliente. El riesgo mortal: si el cliente normalizara
+DISTINTO que lerobot, el líder y el follower vivirían en frames diferentes
+y el follower iría a poses equivocadas.
+
+**Decisión.** `normalizacion.py` COPIA VERBATIM de lerobot v0.4.4 (leída
+del tag real): `SerialMotorsBus._normalize` (RANGE_M100_100 y RANGE_0_100,
+con el `bounded_val` y la inversión por `drive_mode` exactos),
+`encode/decode_sign_magnitude`, y el orden del `read()` (crudo →
+decode bit 15 → normalize). Modos del SO101: `gripper` = RANGE_0_100, el
+resto (incluido `wrist_roll`) = RANGE_M100_100. DATO CLAVE verificado en
+ese código: el STS3215 aplica ÉL MISMO el homing offset (vive en su
+EEPROM, escrito al calibrar) — `Present_Position` llega YA ajustada, así
+que el cliente NO re-aplica el offset del JSON; en su lugar, al abrir
+VERIFICA que la EEPROM de cada servo coincide con el JSON y ABORTA si no
+(un desajuste = calibración de otro líder o recalibración posterior).
+`--solo-leer` imprime la pose normalizada para el cross-check de
+aceptación contra lerobot en la Jetson (paso 5).
+
+**Consecuencias.**
+- ✅ El operador no calibra nunca; el JSON es un archivo que se copia.
+- ✅ Un JSON desactualizado se detecta al ARRANCAR, no moviendo mal.
+- ⚠️ Si se recalibra el líder, hay que copiar el JSON nuevo al cliente
+  (el mensaje de error lo dice).
+- ⚠️ La igualdad numérica exacta con lerobot queda pendiente del
+  cross-check en hardware (paso 5) — en software está probada contra
+  valores calculados a mano del JSON real y con mutación (escala 199,
+  sin clamp, sin signo, modo equivocado: los 4 detectados).
+
+---
+
+## ADR-025
+### El COM del líder se resuelve por PROBE de protocolo, no por serial (el WCH lo cambia al replug)
+
+**Contexto.** El follower se identifica por número de serie (ADR-004). Se
+intentó lo mismo con el líder y NO sirve: confirmado en hardware que la
+placa del líder (chip WCH, VID 0x1A86) cambia de serial en cada replug
+(vistos 5B90041154 / 5B90040973 / 5B7B015218).
+
+**Decisión.** `puerto_lider.py` enumera los COM con pyserial, ACOTA por
+VID 0x1A86 (si ninguno lo reporta, prueba todos) y hace PROBE: abre cada
+candidato a 1 Mbaud y pingea los ids 1-6 — el puerto del líder es el que
+responde con LOS 6 (un dispositivo Feetech parcial o ajeno no pasa).
+`--puerto` fuerza el candidato pero se VALIDA con el mismo probe: forzar
+un puerto sin líder falla claro, jamás se opera a ciegas.
+
+**Consecuencias.**
+- ✅ Sobrevive a replugs y a varios dispositivos serie conectados.
+- ✅ Mismo espíritu que el hub del ESP32 (identificación por protocolo,
+  ADR-018): la identidad la da QUIÉN RESPONDE, no un nombre de puerto.
+- ⚠️ El probe abre puertos ajenos un instante (solo lectura/ping a
+  1 Mbaud); en la máquina del operador no hay otros dispositivos Feetech,
+  y el filtro por VID reduce el barrido al mínimo.
 
 ---
 

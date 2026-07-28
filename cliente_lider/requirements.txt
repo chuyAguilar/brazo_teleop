@@ -1,0 +1,5 @@
+# Dependencias del cliente ligero del líder (TODAS puras-Python, sin
+# compilar, sin torch, sin lerobot). Instalación en segundos.
+pyserial>=3.5
+feetech-servo-sdk>=1.0.0
+websocket-client>=1.6

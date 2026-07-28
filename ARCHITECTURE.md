@@ -6,11 +6,11 @@
 
 ## Alcance y supuestos de este documento
 
-- **Ambición del proyecto:** teleoperación. Hoy el control es por **teclado** y
-  por **web**; el rumbo es **teleoperación líder-seguidor** (un brazo *leader*
-  que el operador mueve a mano y el *follower* replica) y posiblemente **varios
-  brazos**. El código actual controla **solo el follower**; el leader existe
-  como hardware pero todavía no tiene módulo propio. Ver §12 «Hacia dónde va».
+- **Ambición del proyecto:** teleoperación. Hoy el control es por **teclado**,
+  por **web** y (Fase 2, pasos 2-3 hechos) por **brazo líder remoto**: el
+  operador mueve un leader físico a mano y el follower lo replica —
+  `cliente_lider/` en la máquina del operador + modo pose del servidor.
+  Posiblemente **varios brazos** a futuro. Ver §12 «Hacia dónde va».
 - **Cámara:** fase (a) — video MJPEG — **validada en hardware (Jetson Orin
   Nano)**: webcam USB auto-detectada, video fluido y control simultáneo
   confirmados. Fase (b) — selector, re-escaneo y toggle «ocultar video» en la
@@ -151,6 +151,13 @@ flowchart TD
     srv --> web
     cli -.->|"WebSocket"| srv
 
+    subgraph REMOTO["Máquina del OPERADOR remoto (Windows)"]
+        lider["cliente_lider/<br/>líder físico 5V, sin torque"]
+        nav["navegador<br/>(espectador de video)"]
+    end
+    lider -.->|"WS objetivo ~30 Hz<br/>(ES el heartbeat)"| srv
+    nav -.->|"WS + MJPEG"| srv
+
     tec --> nuc
     fws --> nuc
     nuc --> brz
@@ -206,6 +213,16 @@ núcleo (`config_ws.py:1-5`).
 | `config_ws.py` | Constantes **solo** de red/cámara | `WATCHDOG_MS` (`:19`), `HEARTBEAT_MS` (`:25`), `WS_HEARTBEAT_S` (`:32`), `CAMARA_*` (`:60-69`) |
 | `camara.py` | Captura de webcam en hilo aislado (detección, buffer JPEG, reintentos) | `HiloCamara` (`:128`), `detectar_camaras()` (`:64`) |
 | `web/index.html` | Panel de teleoperación autocontenido (HTML+CSS+JS, sin dependencias); incluye la fila de cámara de la fase (b) y el botón hold-to-fire del láser con su indicador de estado real | protocolo JSON (`:234-237`), fila de cámara (HTML `:192-199`, JS `:378-520`), láser (HTML `:204-213`, JS `:790-846`) |
+
+### Cliente del líder (Fase 2 — corre en la máquina del operador, `cliente_lider/`)
+
+| Archivo | Responsabilidad | Puntos clave |
+|---|---|---|
+| `cliente_lider/normalizacion.py` | Fórmula de lerobot v0.4.4 COPIADA VERBATIM + carga/validación del JSON | el homing lo aplica el SERVO (EEPROM); orden crudo→decode(bit 15)→normalize; gripper 0..100, resto ±100 |
+| `cliente_lider/bus_lider.py` | Bus Feetech del líder: ping 6, torque OFF, verificación EEPROM≟JSON, lectura de pose | poses parciales JAMÁS (fallo de un motor = ciclo saltado); probe reutilizable (`probar_puerto`) |
+| `cliente_lider/puerto_lider.py` | COM por PROBE (VID 0x1A86 acota; 6/6 pings deciden) | el serial del WCH cambia al replug: NUNCA identificar por serial |
+| `cliente_lider/red_lider.py` | WS síncrono (websocket-client): auth por mensaje, stream `objetivo`, PARO/rearmar, cierre limpio | mismo código local (`ws://`) y remoto (`wss://` túnel); reconexión la decide el main |
+| `cliente_lider/lider_main.py` | CLI + teclado (ESPACIO=paro, X=rearmar, ESC=salir) + reconexión WS + replug del líder | `--solo-leer` = herramienta del cross-check de normalización contra lerobot |
 
 ### Hub ESP32 (láser — Fase 1; hoy la salida es un LED)
 
@@ -568,14 +585,13 @@ La página web se abre en `http://<IP>:8765/` (la sirve el propio servidor,
 La ambición es **teleoperación líder-seguidor** y **varios brazos**. El diseño
 actual ya deja preparados los puntos de entrada:
 
-- **Control por líder (Fase 2, EN CURSO)** → el líder está en la máquina del
-  operador REMOTO, así que no es una fuente local nueva: un cliente ligero
-  (paso 3, `cliente_lider/`) lee el líder (5V, torque apagado) con
-  `scservo_sdk` y manda `{"type":"objetivo","pos":{...}}` por WS; el **modo
-  pose** de `FuenteWebSocket` (paso 2, HECHO — ADR-022) convierte cada pose
-  en deltas acotados (`POSE_TOPE_POR_TICK`) y el bucle aplica las capas de
-  §5 sin cambios. El stream de poses es el heartbeat; con pose fresca los
-  botones del navegador se ignoran.
+- **Control por líder (Fase 2, EN CURSO)** → pasos 2 y 3 HECHOS: el modo
+  pose del servidor (ADR-022) y el cliente ligero `cliente_lider/`
+  (ADR-023/024/025: sin lerobot/torch, normalización verbatim con EEPROM
+  verificada, COM por probe). Faltan el instalador (paso 4) y la
+  validación local/remota en hardware (pasos 5-6), donde se ajusta
+  `POSE_TOPE_POR_TICK` (lag vs latigazo) y se hace el cross-check de
+  normalización (`--solo-leer` vs lerobot).
 - **Varios brazos** → hoy `BrazoFollower` (`brazo.py:29`) y el bucle asumen un
   solo brazo (un `ID_CALIBRACION`, un serial). Escalar implicaría parametrizar
   `config.py` por brazo (varios seriales/ids) e instanciar un `bucle_control`
@@ -609,6 +625,13 @@ brazo_teleop/
 ├── servidor_ws.py       servidor HTTP+WS (control + red + cámara)
 ├── cliente_prueba.py    cliente de consola de prueba
 ├── web/index.html       panel de teleoperación (navegador)
+├── cliente_lider/       cliente ligero del LÍDER (Windows del operador; Fase 2)
+│   ├── lider_main.py    CLI: líder→WS a 30 Hz, PARO/rearmar, reconexión
+│   ├── normalizacion.py fórmula de lerobot v0.4.4 VERBATIM + JSON
+│   ├── bus_lider.py     scservo_sdk: torque OFF, EEPROM≟JSON, lectura
+│   ├── puerto_lider.py  COM por probe (VID 1a86 + 6/6 pings)
+│   ├── red_lider.py     websocket-client: auth, stream objetivo, cierre
+│   └── teleoperators/so_leader/my_awesome_leader_arm.json  calibración
 ├── tests/               suites de regresión (sin hardware; ver README)
 │   ├── stubs/           dobles: lerobot, cv2, scservo_sdk, stub_serial (ESP32)
 │   ├── test_v1.py       19 escenarios · monitor V1

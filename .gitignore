@@ -13,3 +13,6 @@ rangos_observados.json
 tests/fake-*/
 tests/by-id*/
 tests/salidas/
+
+# venv local del cliente ligero (lo crea instalar.bat en la máquina del operador)
+cliente_lider/.venv/
