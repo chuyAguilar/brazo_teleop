@@ -1,0 +1,27 @@
+# Configuración del SERVIDOR en la Jetson (la lee arrancar.sh).
+# Copia este archivo y edítalo:
+#     cp servidor.config.ejemplo servidor.config
+#     nano servidor.config
+# servidor.config está en .gitignore: el TOKEN vive SOLO en la Jetson,
+# jamás en git ni hardcodeado.
+
+# Token de acceso (obligatorio, mínimo 8 caracteres). Es el BRAZO_TOKEN:
+# el mismo que ponen la página y el cliente del líder.
+token=CAMBIA-ESTE-TOKEN
+
+# modo=local  -> escucha en la IP de abajo (Tailscale/LAN).
+# modo=tunel  -> escucha en localhost y publica por Cloudflare; al arrancar
+#                imprime la URL wss://... lista para el cliente del líder.
+modo=local
+
+# Solo para modo=local: IP donde escuchar (la Tailscale de la Jetson).
+# En modo=tunel se ignora (el servidor queda en 127.0.0.1 y sale el túnel).
+host=100.80.150.79
+
+# Láser (hub ESP32): no = con láser (si el ESP32 no está, se degrada solo
+# y el control sigue); si = deshabilitado del todo (no se abre serie).
+sin_esp32=no
+
+# Opcional: hombre-muerto en milisegundos (200-2000; por defecto 500).
+# Súbelo solo si el túnel hace parpadear el watchdog (jitter de red).
+# watchdog_ms=500

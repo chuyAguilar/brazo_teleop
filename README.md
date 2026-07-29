@@ -124,7 +124,35 @@ pip install aiohttp pyserial
 (`pyserial` es para el hub ESP32 del láser — Fase 1; sin él, el servidor
 funciona igual y solo se deshabilita el láser.)
 
-### Arrancar el servidor (en la Jetson)
+### Arrancar el servidor (en la Jetson) — plug-and-play
+
+Una sola vez: copia la config y pon el token (vive SOLO en la Jetson,
+`servidor.config` está en `.gitignore`):
+
+```bash
+cd ~/brazo_teleop
+cp servidor.config.ejemplo servidor.config
+nano servidor.config          # token=..., modo=local|tunel, host=IP-Tailscale
+```
+
+Y desde entonces, un comando (activa conda, chequea dependencias y arranca):
+
+```bash
+./arrancar.sh
+```
+
+- `modo=local` → imprime la página (`http://IP:8765/`) y la URL del cliente
+  (`ws://IP:8765/ws`).
+- `modo=tunel` → arranca servidor **y** `~/cloudflared` juntos, y al salir el
+  túnel imprime la URL **`wss://.../ws` lista para pegar** en el `config.txt`
+  del cliente del líder (log del túnel en `tunel.log`).
+- **Ctrl+C apaga con la ceremonia completa** (torque off avisado). El
+  lanzador jamás mata al servidor: en modo local el script hace `exec` (el
+  proceso ES el servidor) y en túnel solo espera y luego para cloudflared
+  (ADR-026). Si falta algo (env `lerobot`, aiohttp, pyserial, cloudflared),
+  el error dice exactamente qué instalar.
+
+Arranque manual (equivalente, por si quieres controlar todo a mano):
 
 ```bash
 conda activate lerobot
@@ -253,6 +281,7 @@ python tests/test_ws.py      # 42 casos: servidor WS (sockets reales) + láser +
 python tests/test_camara.py  # 15 casos: cámara + MJPEG
 python tests/test_esp32.py   # 22 casos: hub ESP32 (firmware emulado)
 python tests/test_lider.py   # 13 casos: cliente del líder (normalización exacta, probe, full-stack)
+python tests/test_arranque.py #  7 casos: lanzador Jetson (config, URL del túnel, argv sin token)
 ```
 
 Cada una imprime `N/N casos PASS`; crean sus dispositivos falsos
@@ -279,7 +308,8 @@ Cada una imprime `N/N casos PASS`; crean sus dispositivos falsos
 | `config_esp32.py` | Constantes del hub ESP32 del láser (baudios, heartbeat, timeouts) |
 | `esp32_hub.py` | `HiloEsp32`: serial del ESP32 en hilo aislado (láser; Fase 1 — pendiente de cablear al servidor) |
 | `cliente_lider/` | Cliente ligero del líder para la máquina del operador (Fase 2; ver su README) |
-| `tests/` | Suites de regresión sin hardware (151 casos) + stubs de lerobot/cv2/scservo/pyserial |
+| `arrancar.sh` + `arranque_jetson.py` | Arranque plug-and-play del servidor en la Jetson (local o túnel; ADR-026) |
+| `tests/` | Suites de regresión sin hardware (158 casos) + stubs de lerobot/cv2/scservo/pyserial |
 | `rangos_observados.json` | Generado por V1 al salir: mín/máx real por articulación |
 
 ## Próximo

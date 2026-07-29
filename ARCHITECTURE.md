@@ -626,6 +626,9 @@ brazo_teleop/
 ├── servidor_ws.py       servidor HTTP+WS (control + red + cámara)
 ├── cliente_prueba.py    cliente de consola de prueba
 ├── web/index.html       panel de teleoperación (navegador)
+├── arrancar.sh          lanzador Jetson: conda + exec (ADR-026)
+├── arranque_jetson.py   config/procesos del lanzador (parsers probados)
+├── servidor.config.ejemplo   plantilla (servidor.config NO se versiona)
 ├── cliente_lider/       cliente ligero del LÍDER (Windows del operador; Fase 2)
 │   ├── lider_main.py    CLI: líder→WS a 30 Hz, PARO/rearmar, reconexión
 │   ├── normalizacion.py fórmula de lerobot v0.4.4 VERBATIM + JSON

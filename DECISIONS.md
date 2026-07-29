@@ -38,6 +38,7 @@
 | [ADR-023](#adr-023) | Cliente del líder LIGERO (sin lerobot/torch) y con el MISMO código local y remoto |
 | [ADR-024](#adr-024) | Calibrar una vez y enviar el JSON; normalización COPIADA VERBATIM de lerobot y EEPROM verificada |
 | [ADR-025](#adr-025) | El COM del líder se resuelve por PROBE de protocolo, no por serial (el WCH lo cambia al replug) |
+| [ADR-026](#adr-026) | Arranque del servidor por cadena de `exec`: el lanzador jamás mata al servidor |
 
 ---
 
@@ -768,6 +769,58 @@ un puerto sin líder falla claro, jamás se opera a ciegas.
 - ⚠️ El probe abre puertos ajenos un instante (solo lectura/ping a
   1 Mbaud); en la máquina del operador no hay otros dispositivos Feetech,
   y el filtro por VID reduce el barrido al mínimo.
+
+---
+
+## ADR-026
+### Arranque del servidor por cadena de `exec`: el lanzador jamás mata al servidor
+
+**Contexto.** Arrancar el servidor en la Jetson a mano exige activar conda,
+exportar el token y, para remoto, correr cloudflared aparte y copiar la URL
+a ojo. Un lanzador resuelve eso — pero un lanzador que gestione procesos
+MAL puede hacer algo peor que la incomodidad: si al apagar interrumpe la
+ceremonia del servidor (join del control, STOP al ESP32, aviso de 3 s,
+torque off), el follower queda RÍGIDO con torque hasta cortar el 12V.
+
+**Decisión.** `arrancar.sh` + `arranque_jetson.py` con una regla absoluta:
+**el lanzador jamás envía SIGKILL ni terminate al servidor**.
+- **Modo local — cadena de `exec`**: bash hace `exec python
+  arranque_jetson.py`, y este hace `os.execv` al servidor. Queda UN solo
+  proceso: el Ctrl+C de la terminal le llega DIRECTO a `servidor_ws.py` y
+  no existe reenvío de señales que pueda fallar.
+- **Modo túnel — mismo grupo de procesos**: servidor y cloudflared son
+  hijos en el grupo del lanzador; el Ctrl+C de la terminal se los entrega
+  el KERNEL a los dos a la vez. El lanzador solo ESPERA: se traga los
+  KeyboardInterrupt repetidos (machacar Ctrl+C no interrumpe nada — el
+  servidor además ignora SIGINT durante su limpieza) y, cuando el servidor
+  termina su ceremonia, recién entonces detiene cloudflared (terminate y
+  kill si hace falta: cloudflared no tiene hardware detrás). Un `kill -INT`
+  directo al lanzador (que los hijos no ven) se detecta esperando 2 s y
+  reenviando SIGINT UNA vez; `kill -TERM` se reenvía como TERM (aiohttp lo
+  trata igual de graceful).
+- **La lógica parseable vive en Python** (lección del cliente Windows):
+  `servidor.config` (token/modo/host/sin_esp32/watchdog_ms; en .gitignore
+  — el token solo vive en la Jetson y JAMÁS en el argv, que `ps` muestra a
+  todo el sistema), la URL de cloudflared (regex sobre `tunel.log` —
+  archivo, no pipe: cero deadlock por buffer lleno) convertida a
+  `wss://…/ws` lista para el config del cliente, y los chequeos de
+  dependencias con receta (aiohttp fatal; pyserial fatal solo si
+  sin_esp32=no; cloudflared con el wget de aarch64 solo en modo túnel).
+  Todo eso probado en `tests/test_arranque.py` (J01-J07) — lo ÚNICO no
+  testeable sin la Jetson es la entrega de señales, y por eso su diseño es
+  "no hacer nada" (exec / mismo grupo), no código.
+
+**Consecuencias.**
+- ✅ Un comando (`./arrancar.sh`) para ambos modos; en túnel imprime la
+  URL `wss://` lista para pegar.
+- ✅ El apagado seguro no depende de código nuevo: en local es EXACTAMENTE
+  el Ctrl+C manual de siempre (mismo proceso).
+- ⚠️ El lanzador no supervisa ni reinicia (no es systemd): si el servidor
+  muere, el lanzador termina y lo dice. Deliberado: un restart automático
+  con un brazo físico necesita decidirse aparte.
+- ⚠️ En modo túnel la URL de trycloudflare CAMBIA en cada arranque: hay
+  que actualizar el config.txt del cliente cada vez (limitación de los
+  quick tunnels, ya conocida de la fase del túnel).
 
 ---
 

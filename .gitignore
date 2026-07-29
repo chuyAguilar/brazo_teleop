@@ -19,3 +19,8 @@ cliente_lider/.venv/
 
 # config LOCAL del operador: lleva el TOKEN — jamás se versiona
 cliente_lider/config.txt
+
+# Config del SERVIDOR en la Jetson: lleva el TOKEN — jamás se versiona
+servidor.config
+# Log de cloudflared que escribe arrancar.sh en modo tunel
+tunel.log
