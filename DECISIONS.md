@@ -628,7 +628,7 @@ habría duplicado — o esquivado — las cinco capas del núcleo.
   solo el controlador con identidad vigente, a ~30 Hz) y la conversión vive
   en `FuenteWebSocket`: `deltas[m] = pose[m] − estado.objetivo[m]`,
   **acotados a `POSE_TOPE_POR_TICK`** (config_ws) — ese tope ES el límite
-  de velocidad del seguimiento (tope × hz; 6.0 a 15 Hz ≈ 90 u/s). El núcleo
+  de velocidad del seguimiento (tope × hz; 8.0 a 15 Hz ≈ 120 u/s). El núcleo
   aplica después, sin cambios, correa, clamp, guardia de dirección,
   `max_relative_target` y PARO: si el líder salta (o el operador lo suelta
   y cae por gravedad), el follower lo persigue gradual y acotado, jamás de
@@ -664,9 +664,10 @@ habría duplicado — o esquivado — las cinco capas del núcleo.
   + rol de la Fase 1 tal cual.
 - ✅ Botones y pose no se pisan: la precedencia es determinista y por
   frescura, sin flags de modo que puedan quedarse pegados.
-- ⚠️ `POSE_TOPE_POR_TICK` es EL parámetro de sensación (lag vs latigazo):
-  se ajusta en hardware (paso 5 de la Fase 2) y su valor por defecto (6.0)
-  es deliberadamente conservador.
+- ⚠️ `POSE_TOPE_POR_TICK` es EL parámetro de sensación (lag vs latigazo).
+  **Ajustado en hardware (paso 5, 2026-07-29): 8.0** — el 6.0 inicial se
+  sentía "a pasitos"; con 8.0 el seguimiento quedó suave y la red de
+  seguridad (brusco→acotado, soltar→baja acotado) siguió intacta.
 - ⚠️ Si el cliente del líder manda poses a menos de ~2 Hz (ventana del
   watchdog de 500 ms), el seguimiento parpadea entre pose y congelado: el
   stream debe correr a ≥10 Hz (30 Hz recomendado).

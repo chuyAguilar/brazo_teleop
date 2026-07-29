@@ -7,10 +7,11 @@
 ## Alcance y supuestos de este documento
 
 - **Ambición del proyecto:** teleoperación. Hoy el control es por **teclado**,
-  por **web** y (Fase 2, pasos 2-3 hechos) por **brazo líder remoto**: el
-  operador mueve un leader físico a mano y el follower lo replica —
-  `cliente_lider/` en la máquina del operador + modo pose del servidor.
-  Posiblemente **varios brazos** a futuro. Ver §12 «Hacia dónde va».
+  por **web** y por **brazo líder remoto** (Fase 2 — **gate local SUPERADO
+  en hardware, 2026-07-29**): el operador mueve un leader físico a mano y
+  el follower lo replica — `cliente_lider/` en la máquina del operador +
+  modo pose del servidor. Falta el paso 6 (túnel). Posiblemente **varios
+  brazos** a futuro. Ver §12 «Hacia dónde va».
 - **Cámara:** fase (a) — video MJPEG — **validada en hardware (Jetson Orin
   Nano)**: webcam USB auto-detectada, video fluido y control simultáneo
   confirmados. Fase (b) — selector, re-escaneo y toggle «ocultar video» en la
@@ -585,13 +586,13 @@ La página web se abre en `http://<IP>:8765/` (la sirve el propio servidor,
 La ambición es **teleoperación líder-seguidor** y **varios brazos**. El diseño
 actual ya deja preparados los puntos de entrada:
 
-- **Control por líder (Fase 2, EN CURSO)** → pasos 2 y 3 HECHOS: el modo
-  pose del servidor (ADR-022) y el cliente ligero `cliente_lider/`
-  (ADR-023/024/025: sin lerobot/torch, normalización verbatim con EEPROM
-  verificada, COM por probe). Faltan el instalador (paso 4) y la
-  validación local/remota en hardware (pasos 5-6), donde se ajusta
-  `POSE_TOPE_POR_TICK` (lag vs latigazo) y se hace el cross-check de
-  normalización (`--solo-leer` vs lerobot).
+- **Control por líder (Fase 2)** → pasos 2-5 HECHOS: modo pose del
+  servidor (ADR-022), cliente ligero `cliente_lider/` (ADR-023/024/025),
+  instalador doble-clic, y **GATE LOCAL SUPERADO en hardware**
+  (2026-07-29: mapeo de las 6 articulaciones sin inversiones, ±100 en
+  topes, PARO/hombre-muerto OK, `POSE_TOPE_POR_TICK` afinado a 8.0 —
+  `cliente_lider/VALIDACION_PASO5.md`). Falta el paso 6: repetir la
+  operación por el túnel Cloudflare (`wss://`), mismo cliente.
 - **Varios brazos** → hoy `BrazoFollower` (`brazo.py:29`) y el bucle asumen un
   solo brazo (un `ID_CALIBRACION`, un serial). Escalar implicaría parametrizar
   `config.py` por brazo (varios seriales/ids) e instanciar un `bucle_control`

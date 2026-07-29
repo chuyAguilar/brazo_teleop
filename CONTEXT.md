@@ -124,7 +124,7 @@ giro continuo sin topes (`config.py:95-100`).
 | `MENSAJE_MAX_BYTES` | 1024 | Tope de tamaño de mensaje WS |
 | `MAX_ESPECTADORES` | 5 | Espectadores simultáneos |
 | `PAUSA_APAGADO_S` | 3 | Aviso antes de soltar torque al apagar |
-| `POSE_TOPE_POR_TICK` | 6.0 | Modo pose (Fase 2): delta máx. por tick hacia la pose del líder = LÍMITE DE VELOCIDAD del seguimiento (× hz) |
+| `POSE_TOPE_POR_TICK` | 8.0 | Modo pose (Fase 2): delta máx. por tick hacia la pose del líder = LÍMITE DE VELOCIDAD del seguimiento (× hz). **Validado en hardware** (paso 5, 2026-07-29; 6.0 se sentía a pasitos) |
 | `CAMARA_ANCHO × ALTO` | 640 × 480 | Resolución del video |
 | `CAMARA_FPS` | 15 | Cuadros por segundo |
 | `CAMARA_CALIDAD_JPEG` | 70 | Calidad JPEG (baja = menos datos móviles) |

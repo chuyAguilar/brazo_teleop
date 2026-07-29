@@ -1,5 +1,10 @@
 # brazo_teleop — Control del brazo SO-ARM101 (follower) con LeRobot
 
+conda activate lerobot
+cd ~/brazo_teleop
+export BRAZO_TOKEN='<tu token>'
+python servidor_ws.py --host 100.80.150.79 --sin-esp32
+
 Control del brazo follower, construido por capas validadas:
 
 - **V1: monitor de solo lectura — VALIDADA en hardware (2026-07-15).** Sus rangos reales ya están integrados en `config.py`.
@@ -8,7 +13,7 @@ Control del brazo follower, construido por capas validadas:
 - **Página web — fase (b): VALIDADA en hardware**, en producción por el **túnel Cloudflare (paso 5, validado: se controla desde el celular con datos móviles)**.
 - **Cámara (paso 4) — fase (a): VALIDADA en hardware (Jetson).** Video MJPEG de la webcam en la misma página, auto-detección y control simultáneo confirmados.
 - **Cámara — fase (b): en producción en la Jetson.** Selector de cámara, re-escaneo y toggle «ocultar video» en la página (solo cambió `web/index.html`; el servidor no se tocó).
-- **Fase 2 (teleoperación líder-seguidor remota) — pasos 2 y 3 hechos:** el servidor convierte poses del líder en deltas acotados con toda la seguridad del núcleo (modo pose, ADR-022), y el **cliente ligero** ([cliente_lider/](cliente_lider/README.md), sin lerobot ni torch: 3 deps puras-Python) lee el líder (5V, sin torque), normaliza con la fórmula EXACTA de lerobot (EEPROM verificada contra el JSON al arrancar) y transmite a 30 Hz — mismo código en LAN y por el túnel. COM por probe (el serial del WCH cambia al replug). El **instalador doble-clic** está hecho y probado en un Windows real (`instalar.bat`/`correr.bat`/`diagnostico.bat` + `config.txt` local con el token, fuera de git). Sigue: validación en hardware (paso 5, gate de la Fase 2 — guía en [cliente_lider/VALIDACION_PASO5.md](cliente_lider/VALIDACION_PASO5.md)) y remota por túnel (paso 6).
+- **Fase 2 (teleoperación líder-seguidor remota) — pasos 2 y 3 hechos:** el servidor convierte poses del líder en deltas acotados con toda la seguridad del núcleo (modo pose, ADR-022), y el **cliente ligero** ([cliente_lider/](cliente_lider/README.md), sin lerobot ni torch: 3 deps puras-Python) lee el líder (5V, sin torque), normaliza con la fórmula EXACTA de lerobot (EEPROM verificada contra el JSON al arrancar) y transmite a 30 Hz — mismo código en LAN y por el túnel. COM por probe (el serial del WCH cambia al replug). El **instalador doble-clic** está probado en un Windows real, y el **GATE LOCAL PASÓ EN HARDWARE (2026-07-29)**: 6 articulaciones sin inversiones, ±100 clavado en topes, seguridad (brusco→acotado, soltar→baja acotado, PARO, hombre-muerto) OK, `POSE_TOPE_POR_TICK` afinado a **8.0** ([cliente_lider/VALIDACION_PASO5.md](cliente_lider/VALIDACION_PASO5.md)). Sigue el paso 6: lo mismo por el túnel Cloudflare (`wss://`).
 - **Fase 1 (láser por hub ESP32) — pasos 1-5 hechos, PENDIENTE de validar en hardware:** la cadena va de la pantalla al cable — botón **hold-to-fire** en la página con indicador del estado real (ADR-021) → intención hombre-muerto en la fuente WS → decisión en el núcleo (`set_laser(deseo AND no-paro)` cada tick, ADR-019) → `HiloEsp32` aislado (ADR-018/020). Verificada sin hardware con serial emulado y E2E de navegador. Falta el paso 6: prueba en la Jetson con el ESP32 y el LED reales. Firmware `hub_salidas.ino` (Fase 0) ya validado en hardware.
 
 ## ⚠️ SEGURIDAD — leer antes de conectar nada

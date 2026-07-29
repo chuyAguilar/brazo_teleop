@@ -1,5 +1,21 @@
 # Paso 5 — Validación en hardware del cliente del líder (GATE de la Fase 2)
 
+> ## ✅ RESULTADO: GATE LOCAL SUPERADO (2026-07-29)
+>
+> - **(a) Probe del COM**: OK (detección con el líder enchufado a Windows).
+> - **(b) Cross-check de normalización**: OK — las 6 articulaciones con
+>   mapeo correcto y SIN inversiones; los topes físicos clavaron ±100.
+> - **(c) API del SDK en servo real**: OK (`read2ByteTxRx` confirmado;
+>   torque blando).
+> - **(d) Seguimiento y seguridad**: OK — movimiento brusco → acotado,
+>   soltar el líder → baja acotado, PARO por `ESPACIO` corta, cerrar la
+>   ventana → congela con torque (hombre-muerto).
+> - **Tuning**: `POSE_TOPE_POR_TICK = 8.0` (con 6.0 el seguimiento se
+>   sentía "a pasitos"). Fijado en `config_ws.py` como resultado del gate.
+>
+> Pendiente: **paso 6** — repetir (d) por el túnel Cloudflare (`wss://`),
+> mismo cliente, solo cambia la `url` del config.
+
 Cuatro puntos, en orden. Si cualquiera falla, se pega la salida en el chat
 y se corrige ANTES de seguir. Materiales: el líder enchufado a esta PC
 Windows (**5V** + USB) y el servidor corriendo en la Jetson.
