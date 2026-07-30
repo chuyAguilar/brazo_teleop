@@ -15,3 +15,7 @@ hz=30
 
 # Opcional: forzar el COM del lider (normalmente se autodetecta por probe)
 # puerto=COM7
+
+# Panel fisico del operador (ESP32: botones LASER/PARO + OLED + LEDs).
+# Ausente = autodeteccion (probe: quien responda PONG PANEL); no = sin panel.
+# panel=COM9

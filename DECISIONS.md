@@ -40,6 +40,7 @@
 | [ADR-025](#adr-025) | El COM del líder se resuelve por PROBE de protocolo, no por serial (el WCH lo cambia al replug) |
 | [ADR-026](#adr-026) | Arranque del servidor por cadena de `exec`: el lanzador jamás mata al servidor |
 | [ADR-027](#adr-027) | La correa vive POR DEBAJO de `max_relative_target`: por encima era peso muerto (spam + residuo) |
+| [ADR-028](#adr-028) | Panel del operador: flancos como camino rápido, `ESTADO` como LA VERDAD, y opcional de punta a punta |
 
 ---
 
@@ -880,6 +881,66 @@ hardware quedaran avisos residuales bajo carga: 7.0.
   lectura propia, y su valor es del spec original validado en hardware.
 - ⚠️ Pendiente el re-chequeo de 2 min en hardware: mover el líder rápido
   → consola limpia y sensación igual.
+
+---
+
+## ADR-028
+### Panel del operador: flancos como camino rápido, `ESTADO` como LA VERDAD, y opcional de punta a punta
+
+**Contexto (Fase 3).** Un segundo ESP32 en la máquina del operador con
+botón LÁSER (hold-to-fire), botón PARO, OLED y 2 LEDs. Contrato serie
+FIJO validado en hardware (115200, líneas): flancos `BTN ... DOWN|UP`,
+`ESTADO LASER=<UP|DOWN> PARO=<UP|DOWN>` cada ~250 ms, `PONG PANEL` al
+PING, `PANEL LISTO` al (re)arrancar; host→panel `LINEA <0-3> <≤21>`,
+`LIMPIAR`, `LED LASER|PARO ON|OFF`, `PING`. El panel muestra "SIN ENLACE"
+si el host calla ~3 s.
+
+**Decisión** (`cliente_lider/panel.py`, hilo `HiloPanel` — patrón
+HiloEsp32, cuarta vez):
+- **Flancos = camino rápido; `ESTADO` = autoridad.** El láser es un nivel
+  local que solo habla al servidor al CAMBIAR; cada `ESTADO` lo
+  reconcilia: un `BTN LASER UP` perdido se corrige en ≤250 ms — jamás se
+  queda pegado en ON. El PARO dispara en el flanco DOWN y también por
+  transición UP→DOWN vista en `ESTADO` (flanco perdido); una vez por
+  pulsación, sin repetir cada 250 ms. El rearme NO existe en el panel
+  (deliberado: rearmar es un acto pensado).
+- **Toda salida suelta el láser**: silencio del panel (>1 s = 4 ESTADO
+  perdidos), `PANEL LISTO` a media sesión (reset ⇒ botones físicamente
+  UP), fallo interno del hilo y `detener()` ordenado — el deseo del botón
+  muere con quien lo lee, sin delegar en el cierre del WS (defensa en
+  profundidad sobre el hombre-muerto del servidor y el TTL del hub).
+- **OLED y LEDs muestran el estado REAL del servidor** (broadcast: láser
+  confirmado por el firmware del follower, paro latcheado del núcleo),
+  nunca la intención local — ADR-021 otra vez. Refresco periódico (1.2 s)
+  + `PING` de keepalive: el watchdog de ENLACE del panel (~3 s) solo cae
+  si el CLIENTE murió; si lo que murió es el servidor, la OLED dice
+  `SIN SERVIDOR` con el refresco vivo — las dos pantallas significan
+  cosas distintas a propósito.
+- **Probe por protocolo** (`PING`→`PONG PANEL`): distingue al panel del
+  brazo líder (Feetech binario a 1 Mbaud) y de cualquier otro serie;
+  excluye el puerto del líder; `panel=` en config.txt fuerza (validado) o
+  desactiva (`no`). **El panel es OPCIONAL**: sin él, el cliente opera
+  igual (PARO por teclado), y su desconexión a media sesión degrada
+  (reintento con backoff), no rompe.
+- **Los botones llegan al servidor por el proxy `DestinoRed`** (en
+  lider_main): el hilo del panel llama `.paro()/.laser()` directo
+  (latencia mínima; envíos con lock de RedLider) sin conocer el ciclo de
+  vida del WS, que se recrea en cada reconexión. Tras reconectar, si el
+  operador venía SOSTENIENDO el láser, su nivel se re-aplica (orden
+  activa, no residuo).
+
+**Consecuencias.**
+- ✅ PARO físico con latencia de flanco y a prueba de flancos perdidos;
+  láser imposible de dejar pegado por un UP perdido.
+- ✅ Cadena completa probada sin hardware: botón del panel simulado →
+  DestinoRed → WS real → servidor real → núcleo en paro
+  (`tests/test_lider.py` LR05) + 9 unitarias (`tests/test_panel.py`) con
+  mutación de las 3 reconciliaciones.
+- ⚠️ El contrato es de DOS lados (como el del hub): cambiarlo exige tocar
+  el firmware del panel y `panel.py` a la par.
+- ⚠️ El PARO del panel sin servidor conectado no puede parar nada (se
+  avisa en consola y la OLED ya decía SIN SERVIDOR): el watchdog del
+  servidor ya congeló el brazo al perderse la conexión.
 
 ---
 

@@ -56,6 +56,24 @@ Opciones útiles: `--hz 30` (frecuencia del stream), `--puerto COM7`
 conectarse — para comparar contra lerobot en la Jetson), `--calibracion
 ruta.json`.
 
+## Panel físico (opcional): botones LÁSER/PARO + OLED + LEDs
+
+Si tienes el panel (ESP32), enchúfalo por USB y el cliente lo encuentra
+solo (probe: responde `PONG PANEL`). En `config.txt`: `panel=COM9` fuerza
+el puerto, `panel=no` lo desactiva. **Sin panel todo funciona igual**
+(`ESPACIO` = PARO por teclado).
+
+- **Botón PARO**: igual que `ESPACIO` y el botón web — corta el torque del
+  follower y apaga el láser. Funciona aunque un flanco se pierda (el
+  estado periódico del panel lo reconcilia).
+- **Botón LÁSER**: mantener = encendido, soltar = apagado (como el botón
+  web). Si el panel se desconecta o calla, el láser se suelta solo.
+- **OLED**: L0 conexión (`CONECTADO`/`CONECTANDO...`/`SIN SERVIDOR`), L1
+  láser/paro REALES del servidor, L2 salud del stream, L3 último mensaje.
+  Si la OLED dice `SIN ENLACE` es que el CLIENTE murió (no el servidor).
+- **LEDs**: LÁSER = encendido confirmado por el follower; PARO = paro
+  latcheado (se apaga al rearmar).
+
 ## Cómo encuentra el puerto
 
 La placa del líder (chip WCH) **cambia de número de serie en cada replug**,

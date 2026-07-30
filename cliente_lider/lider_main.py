@@ -35,8 +35,11 @@ for _flujo in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
+import threading
+
 from bus_lider import BusLider
 from normalizacion import RUTA_CALIBRACION_DEFECTO, cargar_calibracion
+from panel import HiloPanel, detectar_panel
 from puerto_lider import resolver_puerto_lider
 from red_lider import RedLider
 
@@ -51,7 +54,7 @@ def cargar_config_txt(ruta: str) -> dict:
     `#`. Tolerante al BOM del Notepad (utf-8-sig). Claves: url, token, hz,
     puerto, calibracion. El token vive AQUÍ (archivo local, fuera de git),
     jamás hardcodeado en el código ni en los .bat."""
-    conocidas = {"url", "token", "hz", "puerto", "calibracion"}
+    conocidas = {"url", "token", "hz", "puerto", "calibracion", "panel"}
     valores = {}
     with open(ruta, encoding="utf-8-sig") as f:
         for n, linea in enumerate(f, start=1):
@@ -70,6 +73,39 @@ def cargar_config_txt(ruta: str) -> dict:
             if valor:
                 valores[clave] = valor
     return valores
+
+
+class DestinoRed:
+    """Proxy thread-safe hacia el RedLider VIGENTE (que se recrea en cada
+    reconexión): el hilo del panel llama .paro()/.laser() directo, con
+    latencia mínima, sin conocer el ciclo de vida del WS. Sin servidor,
+    los envíos se descartan (la OLED ya dice SIN SERVIDOR)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._red = None
+
+    def fijar(self, red) -> None:
+        with self._lock:
+            self._red = red
+
+    def _actual(self):
+        with self._lock:
+            return self._red
+
+    def paro(self) -> None:
+        red = self._actual()
+        if red is not None and red.viva:
+            red.enviar_paro()
+            print("\n⛔ PARO enviado (botón del PANEL).")
+        else:
+            print("\n[panel] PARO pulsado SIN servidor conectado: nada que "
+                  "parar aquí; el watchdog del servidor ya congeló el brazo.")
+
+    def laser(self, encendido) -> None:
+        red = self._actual()
+        if red is not None and red.viva:
+            red.enviar_laser(bool(encendido))
 
 
 def _leer_teclas():
@@ -112,6 +148,28 @@ def modo_solo_leer(bus: BusLider) -> int:
         return 0
 
 
+def _arrancar_panel(args, puerto_lider_ocupado, destino):
+    """Panel OPCIONAL (Fase 3): sin panel, el cliente opera igual (PARO
+    por teclado). Nunca lanza salvo panel= forzado invalido."""
+    if (args.panel or "").lower() in ("no", "off", "0"):
+        print("[panel] deshabilitado (panel=no).")
+        return None
+    forzado = args.panel or None
+    try:
+        ruta = detectar_panel(excluir=(puerto_lider_ocupado,),
+                              forzado=forzado)
+    except RuntimeError as e:
+        print(f"ERROR: {e}")
+        raise
+    if ruta is None:
+        print("[panel] no se encontro el panel: se sigue SIN panel "
+              "(ESPACIO = PARO por teclado).")
+        return None
+    hilo = HiloPanel(ruta, destino)
+    hilo.start()
+    return hilo
+
+
 def bucle_teleop(args, bus: BusLider, calibracion) -> int:
     periodo = 1.0 / args.hz
     ultimo_reporte = 0.0
@@ -120,33 +178,57 @@ def bucle_teleop(args, bus: BusLider, calibracion) -> int:
     # holder: si el bus se REABRE tras un replug, el finally debe cerrar el
     # ACTUAL, no el original
     actual = [bus]
+    destino = DestinoRed()
+    hilo_panel = _arrancar_panel(args, bus.puerto, destino)
     try:
         return _bucle_teleop(args, actual, calibracion, periodo,
-                             ultimo_reporte, fallo_lider_avisado)
+                             ultimo_reporte, fallo_lider_avisado,
+                             destino, hilo_panel)
     finally:
         actual[0].cerrar()
+        if hilo_panel is not None:
+            hilo_panel.set_app(conexion="CLIENTE CERRADO", mensaje="")
+            time.sleep(0.1)   # que el pintado alcance a salir (mejor esfuerzo)
+            hilo_panel.detener()
+            hilo_panel.join(timeout=1.0)
+
+
+def _panel_app(hilo_panel, **campos):
+    if hilo_panel is not None:
+        hilo_panel.set_app(**campos)
 
 
 def _bucle_teleop(args, actual, calibracion, periodo, ultimo_reporte,
-                  fallo_lider_avisado) -> int:
+                  fallo_lider_avisado, destino, hilo_panel) -> int:
     while True:                                  # bucle de RECONEXIÓN al WS
+        _panel_app(hilo_panel, conexion="CONECTANDO...")
         red = RedLider(args.url, args.token)
         try:
             rol = red.conectar()
         except RuntimeError as e:
             print(f"\n[red] {e} — reintento en {REINTENTO_WS_S:.0f} s "
                   "(Ctrl+C para salir)")
+            _panel_app(hilo_panel, conexion="SIN SERVIDOR",
+                       mensaje=str(e)[:21])
             time.sleep(REINTENTO_WS_S)
             continue
         if rol != "controlador":
             print("\n[red] otro cliente tiene el CONTROL (somos espectador): "
                   "cierra el otro controlador; reintento en "
                   f"{REINTENTO_ESPECTADOR_S:.0f} s")
+            _panel_app(hilo_panel, conexion="SIN SERVIDOR",
+                       mensaje="CONTROL OCUPADO")
             red.cerrar()
             time.sleep(REINTENTO_ESPECTADOR_S)
             continue
         print("[red] CONECTADO como controlador — el follower sigue al líder. "
               "ESPACIO=PARO  X=rearmar  ESC=salir")
+        destino.fijar(red)
+        _panel_app(hilo_panel, conexion="CONECTADO", mensaje="", hz=args.hz)
+        # el operador puede venir SOSTENIENDO el botón del láser a través de
+        # una reconexión: re-aplicar su nivel (orden activa, no residuo)
+        if hilo_panel is not None and hilo_panel.nivel_laser():
+            red.enviar_laser(True)
 
         proximo = time.monotonic()
         try:
@@ -197,6 +279,7 @@ def _bucle_teleop(args, actual, calibracion, periodo, ultimo_reporte,
                 # 3) errores y estado del servidor (compacto, ~1 Hz)
                 for err in red.errores_pendientes():
                     print(f"\n[servidor] ERROR: {err}")
+                    _panel_app(hilo_panel, mensaje=err[:21])
                 ahora = time.monotonic()
                 if ahora - ultimo_reporte >= 1.0:
                     ultimo_reporte = ahora
@@ -206,6 +289,14 @@ def _bucle_teleop(args, actual, calibracion, periodo, ultimo_reporte,
                             else "siguiendo"
                         print(f"\r[{texto}] fallos_lider={bus.fallos_seguidos}   ",
                               end="", flush=True)
+                        # OLED/LEDs con el estado REAL del servidor (nunca
+                        # la intención): láser confirmado y paro latcheado
+                        laser_srv = est.get("laser") or {}
+                        _panel_app(hilo_panel,
+                                   laser_real=laser_srv.get("encendido")
+                                   if est.get("laser") is not None else None,
+                                   paro=bool(est.get("paro")),
+                                   fallos=bus.fallos_seguidos)
 
                 proximo += periodo
                 resto = proximo - time.monotonic()
@@ -214,9 +305,12 @@ def _bucle_teleop(args, actual, calibracion, periodo, ultimo_reporte,
                 else:
                     proximo = time.monotonic()
         finally:
+            destino.fijar(None)
             red.cerrar()
         print("\n[red] conexión perdida: el watchdog del servidor congela el "
               f"follower. Reintento en {REINTENTO_WS_S:.0f} s (Ctrl+C sale).")
+        _panel_app(hilo_panel, conexion="SIN SERVIDOR", laser_real=None,
+                   paro=None, mensaje="RECONECTANDO")
         time.sleep(REINTENTO_WS_S)
 
 
@@ -237,6 +331,9 @@ def main() -> int:
                    help="forzar el COM del líder (por defecto: probe por protocolo)")
     p.add_argument("--calibracion", default=None,
                    help="ruta del JSON de calibración del líder")
+    p.add_argument("--panel", default=None,
+                   help="panel del operador: COMx fuerza, 'no' desactiva "
+                        "(por defecto: autodetección por PONG PANEL)")
     p.add_argument("--solo-leer", dest="solo_leer", action="store_true",
                    help="imprime la pose normalizada sin conectarse (diagnóstico)")
     args = p.parse_args()
@@ -251,6 +348,7 @@ def main() -> int:
     args.url = args.url or cfg.get("url")
     args.token = args.token or cfg.get("token")
     args.puerto = args.puerto or cfg.get("puerto")
+    args.panel = args.panel or cfg.get("panel")
     args.calibracion = args.calibracion or cfg.get("calibracion") \
         or RUTA_CALIBRACION_DEFECTO
     if args.hz is None:

@@ -123,6 +123,11 @@ class RedLider:
     def enviar_rearmar(self) -> bool:
         return self._enviar({"type": "rearmar"})
 
+    def enviar_laser(self, encendido: bool) -> bool:
+        """Nivel del laser (hold-to-fire del PANEL fisico, Fase 3): el
+        mismo mensaje que el boton de la pagina web."""
+        return self._enviar({"type": "laser", "active": bool(encendido)})
+
     def enviar_latido(self) -> bool:
         """Para los ratos SIN pose válida (fallo de lectura del líder): el
         control sigue vivo aunque congelado en la última pose."""

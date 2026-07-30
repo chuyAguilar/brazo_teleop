@@ -223,7 +223,8 @@ núcleo (`config_ws.py:1-5`).
 | `cliente_lider/bus_lider.py` | Bus Feetech del líder: ping 6, torque OFF, verificación EEPROM≟JSON, lectura de pose | poses parciales JAMÁS (fallo de un motor = ciclo saltado); probe reutilizable (`probar_puerto`) |
 | `cliente_lider/puerto_lider.py` | COM por PROBE (VID 0x1A86 acota; 6/6 pings deciden) | el serial del WCH cambia al replug: NUNCA identificar por serial |
 | `cliente_lider/red_lider.py` | WS síncrono (websocket-client): auth por mensaje, stream `objetivo`, PARO/rearmar, cierre limpio | mismo código local (`ws://`) y remoto (`wss://` túnel); reconexión la decide el main |
-| `cliente_lider/lider_main.py` | CLI + teclado (ESPACIO=paro, X=rearmar, ESC=salir) + reconexión WS + replug del líder | `--solo-leer` = herramienta del cross-check de normalización contra lerobot |
+| `cliente_lider/lider_main.py` | CLI + teclado + reconexión WS + replug del líder + proxy `DestinoRed` hacia el panel | `--solo-leer` = herramienta del cross-check de normalización contra lerobot |
+| `cliente_lider/panel.py` | Panel físico del operador (Fase 3): botones LÁSER/PARO + OLED + LEDs por serie (contrato FIJO) | flancos = camino rápido, `ESTADO` = LA VERDAD; toda salida suelta el láser; opcional de punta a punta (ADR-028) |
 
 ### Hub ESP32 (láser — Fase 1; hoy la salida es un LED)
 
@@ -635,6 +636,7 @@ brazo_teleop/
 │   ├── bus_lider.py     scservo_sdk: torque OFF, EEPROM≟JSON, lectura
 │   ├── puerto_lider.py  COM por probe (VID 1a86 + 6/6 pings)
 │   ├── red_lider.py     websocket-client: auth, stream objetivo, cierre
+│   ├── panel.py         panel del operador: botones+OLED+LEDs (Fase 3)
 │   ├── instalar.bat / correr.bat / diagnostico.bat   flujo doble-clic
 │   ├── config.ejemplo.txt  plantilla (config.txt local NO se versiona)
 │   ├── VALIDACION_PASO5.md  gate de aceptación en hardware de la Fase 2

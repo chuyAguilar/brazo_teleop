@@ -46,6 +46,14 @@ _DEFAULTS = {
     "lider_open_fail": set(),   # rutas cuyo openPort falla
     "lider_torque": [],         # escrituras (ruta, id, addr, valor)
     "lider_write_falla": False,
+    # --- panel del operador (Fase 3; stub_panel.py, scriptado) ---
+    "panel_puertos": {},        # ruta -> True: ahí vive el panel
+    "panel_rx": [],             # líneas que el panel "emite" (las empuja el test)
+    "panel_tx": [],             # (ruta, línea) escritas por el host
+    "panel_open_fail": set(),
+    "panel_auto_pong": True,    # PING -> PONG PANEL automático (probe)
+    "panel_abiertos": [],
+    "panel_cerrados": [],
     # Física simulada para la V2: la posición sigue al objetivo con vel. limitada
     "modo_fisica": False,
     "fisica_pos": {m: 0.0 for m in ["shoulder_pan", "shoulder_lift", "elbow_flex",

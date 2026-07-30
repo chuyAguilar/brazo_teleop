@@ -275,9 +275,10 @@ async def lp02():
 class EntornoLider:
     """Servidor aiohttp + hilo de control (robot stub) + líder simulado."""
 
-    def __init__(self, watchdog_ms=500, hz=50.0):
+    def __init__(self, watchdog_ms=500, hz=50.0, hub=None):
         self.watchdog_ms = watchdog_ms
         self.hz = hz
+        self.hub = hub
         _puerto_ws[0] += 1
         self.puerto = _puerto_ws[0]
         self.url = f"ws://{HOST}:{self.puerto}/ws"
@@ -290,7 +291,8 @@ class EntornoLider:
         self.brazo = modulo_brazo.BrazoFollower("puerto-falso")
         self.brazo.conectar()
         self.fuente = FuenteWebSocket(paso=1.0, watchdog_ms=self.watchdog_ms)
-        self.app = servidor_ws.crear_app(self.fuente, TOKEN, self.watchdog_ms)
+        self.app = servidor_ws.crear_app(self.fuente, TOKEN, self.watchdog_ms,
+                                         hub=self.hub)
         self.estado_srv = self.app["estado"]
         self.runner = web.AppRunner(self.app)
         await self.runner.setup()
@@ -500,11 +502,108 @@ async def lc01():
         os.unlink(ruta)
 
 
+@caso("LR05 panel→servidor full-stack: botón PARO al núcleo; láser a la fuente")
+async def lr05():
+    import stub_panel
+    import panel as modulo_panel
+    from lider_main import DestinoRed
+
+    originales = {n: getattr(modulo_panel, n) for n in (
+        "_importar_serial", "PANEL_ESPERA_POST_OPEN_S", "PANEL_ESPERA_PONG_S",
+        "PANEL_PING_INTENTOS", "PANEL_TIMEOUT_LECTURA_S",
+        "PANEL_SILENCIO_MAX_S", "PANEL_REFRESCO_S", "PANEL_REINTENTO_S")}
+    modulo_panel._importar_serial = lambda: (stub_panel, "")
+    modulo_panel.PANEL_ESPERA_POST_OPEN_S = 0.05
+    modulo_panel.PANEL_ESPERA_PONG_S = 0.15
+    modulo_panel.PANEL_PING_INTENTOS = 2
+    modulo_panel.PANEL_TIMEOUT_LECTURA_S = 0.01
+    modulo_panel.PANEL_SILENCIO_MAX_S = 5.0   # sin caídas espurias en el caso
+    modulo_panel.PANEL_REFRESCO_S = 0.15
+    modulo_panel.PANEL_REINTENTO_S = 0.1
+
+    class HubMinimo:
+        def set_laser(self, v):
+            pass
+
+        def estado(self):
+            return (True, False, "OK", "doble")
+
+    hilo_panel = None
+    try:
+        async with EntornoLider(hub=HubMinimo()) as env:
+            st = stub_state.state
+            st["panel_puertos"] = {"COM9": True}
+
+            resultado = {}
+
+            def cliente():
+                try:
+                    destino = DestinoRed()
+                    red = RedLider(env.url, TOKEN)
+                    resultado["rol"] = red.conectar()
+                    destino.fijar(red)
+                    resultado["destino"] = destino
+                    resultado["red"] = red
+                    # mantener vivo mientras el async del test conduce
+                    fin = time.monotonic() + 6.0
+                    while time.monotonic() < fin and red.viva \
+                            and not resultado.get("fin"):
+                        red.enviar_latido()
+                        time.sleep(0.05)
+                    red.cerrar()
+                    resultado["ok"] = True
+                except BaseException as e:
+                    resultado["error"] = f"{type(e).__name__}: {e}"
+
+            hilo_ws = threading.Thread(target=cliente)
+            hilo_ws.start()
+            while "destino" not in resultado and hilo_ws.is_alive():
+                await asyncio.sleep(0.02)
+            assert resultado.get("rol") == "controlador", resultado
+
+            hilo_panel = modulo_panel.HiloPanel("COM9", resultado["destino"])
+            hilo_panel.start()
+            fin = time.monotonic() + 3.0
+            while time.monotonic() < fin and not hilo_panel.conectado():
+                await asyncio.sleep(0.02)
+            assert hilo_panel.conectado(), hilo_panel.detalle()
+
+            # botón LÁSER del panel -> la intención llega a la FUENTE real
+            st["panel_rx"].append("BTN LASER DOWN")
+            fin = time.monotonic() + 2.0
+            while time.monotonic() < fin and not env.fuente._laser_pedido:
+                await asyncio.sleep(0.02)
+            assert env.fuente._laser_pedido is True, \
+                "el botón del panel no encendió la intención en el servidor"
+
+            # botón PARO del panel -> el NÚCLEO real entra en paro
+            st["panel_rx"].append("BTN PARO DOWN")
+            fin = time.monotonic() + 2.0
+            while time.monotonic() < fin and \
+                    not (env.fuente.instantanea() or {}).get("paro"):
+                await asyncio.sleep(0.02)
+            assert (env.fuente.instantanea() or {}).get("paro") is True, \
+                "el botón PARO del panel no paró el núcleo"
+            # y el paro borró la intención del láser (Fase 1, invariante 15)
+            assert env.fuente._laser_pedido is False
+
+            resultado["fin"] = True
+            while hilo_ws.is_alive():
+                await asyncio.sleep(0.02)
+            assert "error" not in resultado, resultado.get("error")
+    finally:
+        if hilo_panel is not None:
+            hilo_panel.detener()
+            hilo_panel.join(timeout=2)
+        for n, v in originales.items():
+            setattr(modulo_panel, n, v)
+
+
 # ---------------------------------------------------------------------------
 
 async def principal():
     for prueba in (ln01, ln02, ln03, lb01, lb02, lb03, lp01, lp02,
-                   lr01, lr02, lr03, lr04, lc01):
+                   lr01, lr02, lr03, lr04, lc01, lr05):
         await prueba()
     print()
     print(f"{len(PASADAS)}/{len(PASADAS) + len(FALLAS)} casos PASS")
