@@ -90,12 +90,12 @@ giro continuo sin topes (`config.py:95-100`).
 > (−90.6, 78.0), `elbow_flex` ≈ (−86.1, 89.0), `wrist_flex` ≈ (−90, 90),
 > `gripper` ≈ (1.2, 99.0), `wrist_roll` = (−95, 95).
 
-### Parámetros de movimiento (`config.py:119-143`)
+### Parámetros de movimiento (`config.py:119-154`)
 
 | Parámetro | Valor | Qué controla |
 |---|---|---|
 | `MAX_RELATIVE_TARGET` | 8.0 | Tope que LeRobot recorta en cada `send_action` (capa 4) |
-| `CORREA_MAX` | 12.0 | Máx. que el objetivo se adelanta a la posición real (capa 3) |
+| `CORREA_MAX` | 7.5 | Máx. que el objetivo se adelanta a la posición real (capa 3). **SIEMPRE < `MAX_RELATIVE_TARGET`** con margen (ADR-027; test-constitución B00) |
 | `PASO_INICIAL` | 1.0 | Incremento por pulsación al arrancar |
 | `PASO_MIN` / `PASO_MAX` | 0.25 / 2.0 | Rango del paso (ajustable con `1`/`2` o el slider) |
 | `MAX_EVENTOS_POR_TICK` | 3 | Tope de pulsaciones acumuladas por tick y motor |
@@ -237,7 +237,7 @@ después de cualquier cambio grande.
 |---|---|---|
 | Velocidad del brazo | `config.py` `PASO_*`, `--hz` | Más paso × más Hz = más velocidad comandada; el tope se pensó para ≤90 u/s (`config.py:126`). No subas ambos a la vez sin probar con `--paso 0.25`. |
 | Límites de una articulación | `config.py` `RANGOS_OBSERVADOS` / `LIMITES_MANUALES` | Deben salir de una medición real (corre V1). El margen del 5% existe para no golpear topes; no lo pongas en 0. El gripper lleva 1% a propósito (para no perder cierre). |
-| La correa (`CORREA_MAX`) | `config.py:142` | Es la protección contra atascos: si el brazo no sigue, el objetivo no se le adelanta. Subirla mucho anula esa protección. |
+| La correa (`CORREA_MAX`) | `config.py:153` | Es la protección contra atascos: si el brazo no sigue, el objetivo no se le adelanta. Subirla mucho anula esa protección — y **subirla a ≥ `MAX_RELATIVE_TARGET` NO da velocidad**: LeRobot recorta cada envío a ±8 igual; solo ganas el WARNING por tick y más residuo al liberar un atasco (ADR-027; el test B00 lo bloquea). |
 | El watchdog (`WATCHDOG_MS`) | `config_ws.py:19` | El heartbeat del cliente debe seguir siendo ≥5× más rápido; si subes el watchdog, revisa `HEARTBEAT_MS`. Rango válido 200–2000 (`servidor_ws.py:618`). |
 | El protocolo WS (tipos de mensaje) | `servidor_ws.py:341` **y** `web/index.html` | Cliente y servidor deben cambiar **juntos**. La validación de tipos es estricta a propósito (`servidor_ws.py:377-386`): no la relajes. |
 | La cámara (fps/calidad/streams) | `config_ws.py:60-69` | Es lo único que se ajusta para el túnel/datos móviles. Nunca metas lógica de cámara en el camino del control. |
@@ -321,7 +321,8 @@ apagado (`servidor_ws.py:770-809`).
 - **Fuente (de comandos):** el objeto que dice qué mover (teclado, red, y a
   futuro el leader). Implementa `FuenteDeComandos`.
 - **Correa (leash):** límite de cuánto puede adelantarse el objetivo a la
-  posición real (±12 u). Si el brazo se atasca, el objetivo deja de avanzar.
+  posición real (±7.5 u, siempre bajo el `max_relative_target` de LeRobot —
+  ADR-027). Si el brazo se atasca, el objetivo deja de avanzar.
 - **Clamp:** recorte del objetivo a los límites físicos reales de la
   articulación.
 - **Objetivo (`objetivo`) vs posición (`pos`):** el objetivo es a dónde quieres

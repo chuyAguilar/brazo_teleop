@@ -96,7 +96,7 @@ Capas de seguridad del bucle (`nucleo.py`):
 
 1. **Clamp** a los límites reales observados en V1, con margen hacia el centro del 5% (1% en el gripper, para no perder cierre). Tabla en `config.py:LIMITES`. Si una articulación arranca fuera de los límites (reposando en un tope), **reentra gradualmente** al ritmo del paso — nunca salta.
 2. **Cambio máximo por tick = el paso**, siempre en el sentido de la tecla.
-3. **Correa**: el objetivo nunca se adelanta a la posición real más de ±12 unidades — si una articulación se atasca o choca, el objetivo deja de avanzar.
+3. **Correa**: el objetivo nunca se adelanta a la posición real más de ±7.5 unidades (siempre por debajo del `max_relative_target` de LeRobot — ADR-027) — si una articulación se atasca o choca, el objetivo deja de avanzar.
 4. **`max_relative_target=8`** de LeRobot recorta además cada envío.
 5. **Paro de emergencia** con `ESPACIO` (prioridad absoluta: anula cualquier otra orden del mismo instante y se reintenta si el bus falló); rearme explícito con `X`.
 6. Al salir con torque activo, pide **Enter con el brazo sostenido** antes de desconectar (al desconectar el torque se apaga y el brazo cae).

@@ -39,6 +39,7 @@
 | [ADR-024](#adr-024) | Calibrar una vez y enviar el JSON; normalización COPIADA VERBATIM de lerobot y EEPROM verificada |
 | [ADR-025](#adr-025) | El COM del líder se resuelve por PROBE de protocolo, no por serial (el WCH lo cambia al replug) |
 | [ADR-026](#adr-026) | Arranque del servidor por cadena de `exec`: el lanzador jamás mata al servidor |
+| [ADR-027](#adr-027) | La correa vive POR DEBAJO de `max_relative_target`: por encima era peso muerto (spam + residuo) |
 
 ---
 
@@ -821,6 +822,64 @@ torque off), el follower queda RÍGIDO con torque hasta cortar el 12V.
 - ⚠️ En modo túnel la URL de trycloudflare CAMBIA en cada arranque: hay
   que actualizar el config.txt del cliente cada vez (limitación de los
   quick tunnels, ya conocida de la fase del túnel).
+
+---
+
+## ADR-027
+### La correa vive POR DEBAJO de `max_relative_target`: por encima era peso muerto (spam + residuo)
+
+**Contexto (hallazgo de hardware, 2026-07-30).** En operación
+líder-seguidor la consola del servidor se inundaba, casi cada tick, con el
+WARNING de LeRobot «Relative goal position magnitude had to be clamped to
+be safe». Causa verificada en el código real de LeRobot v0.4.4
+(`ensure_safe_goal_position`, `src/lerobot/robots/utils.py`): recorta cada
+envío a ±`max_relative_target` (8) respecto a una lectura FRESCA que hace
+dentro de `send_action`, y avisa ante cualquier recorte > 1e-4, sin
+rate-limit. Con la correa en 12, el modo pose (deltas de hasta 8/tick)
+montaba el objetivo en pos±12 en 2-3 ticks de movimiento sostenido y cada
+envío pedía 12 → recorte a 8 → warning por tick. Con botones (paso ~1) el
+adelanto rara vez superaba 8, por eso no se había notado.
+
+**Análisis.** Como LeRobot recortaba TODO envío a ±8, el bus jamás vio una
+ventaja mayor: los 4 puntos de correa por encima del `max_relative_target`
+no aportaban NINGUNA autoridad de movimiento. Sí costaban: (1) el spam que
+podía tapar un aviso real, y (2) un residuo de atasco MAYOR (al liberar
+una articulación atascada, hasta 12 unidades de recorrido de alcance en
+vez de 8). El 12 histórico venía de la V2 como default razonable; ningún
+ADR lo fijaba por una razón medida.
+
+**Decisión.** `CORREA_MAX = 7.5` — la correa SIEMPRE por debajo de
+`MAX_RELATIVE_TARGET` (8.0), con margen. El margen de 0.5 existe porque
+LeRobot compara contra SU lectura (milisegundos posterior a la nuestra):
+en el borde exacto, una articulación moviéndose CONTRA el goal (gravedad,
+oscilación bajo carga) aún dispararía el aviso. Propiedad ganada: tras la
+reconciliación, la capa 4 de LeRobot casi nunca debe sonar — si suena, es
+SEÑAL REAL, no ruido. Un test-constitución (`tests/test_v2.py` B00) exige
+`CORREA_MAX < MAX_RELATIVE_TARGET` (y todo `CORREA_POR_MOTOR`): la
+reconciliación no puede romperse en silencio. Fallback acordado si en
+hardware quedaran avisos residuales bajo carga: 7.0.
+
+**Alternativas rechazadas.**
+- *Pre-acotar el envío al MRT en nuestro código*: duplica la regla de la
+  capa 4 en dos implementaciones (deriva si LeRobot cambia semántica),
+  agrega código al camino caliente y silencia por construcción la
+  observabilidad de LeRobot. Alinear constantes logra el mismo cable con
+  menos mecanismo.
+- *Rate-limit/log-once del warning*: maquillaje — deja viva la
+  incoherencia entre capas, filtra por string (frágil entre versiones) y
+  amordaza la voz de una capa de seguridad.
+
+**Consecuencias.**
+- ✅ Consola limpia en líder-seguidor Y en botones (misma constante).
+- ✅ Comportamiento en el cable prácticamente idéntico (hoy ya se enviaba
+  pos±8 recortado; ahora se pide pos±7.5 directo): la sensación validada
+  en el gate del paso 5 no cambia.
+- ✅ MÁS seguro: residuo de atasco 12 → 7.5; repliegue del watchdog más
+  corto.
+- ⚠️ `MAX_RELATIVE_TARGET` queda intacto (8.0): es la última línea, con
+  lectura propia, y su valor es del spec original validado en hardware.
+- ⚠️ Pendiente el re-chequeo de 2 min en hardware: mover el líder rápido
+  → consola limpia y sensación igual.
 
 ---
 

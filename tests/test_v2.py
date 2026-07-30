@@ -208,6 +208,22 @@ def acciones_de(st, motor):
     return [a[f"{motor}.pos"] for a in st["acciones"]]
 
 
+@caso("B00 CONSTITUCIÓN: la correa vive por debajo de MAX_RELATIVE_TARGET")
+def _():
+    # ADR-027: correa > MRT = peso muerto (LeRobot recorta cada envío a ±MRT
+    # igualmente) + spam del WARNING de LeRobot en cada tick + MÁS residuo
+    # de atasco. Este test impide que la reconciliación se rompa en silencio.
+    from config import MAX_RELATIVE_TARGET
+    assert CORREA_MAX < MAX_RELATIVE_TARGET, \
+        (f"CORREA_MAX={CORREA_MAX} debe ser MENOR que "
+         f"MAX_RELATIVE_TARGET={MAX_RELATIVE_TARGET} (ADR-027: por encima "
+         "solo produce el warning de LeRobot por tick y más residuo)")
+    for motor, correa in CORREA_POR_MOTOR.items():
+        assert correa < MAX_RELATIVE_TARGET, \
+            (f"CORREA_POR_MOTOR[{motor!r}]={correa} debe ser menor que "
+             f"MAX_RELATIVE_TARGET={MAX_RELATIVE_TARGET} (ADR-027)")
+
+
 @caso("B01 clamp: shoulder_pan se detiene en +90 aunque se pida más")
 def _():
     pasos = [Comando(deltas={"shoulder_pan": 50.0})] * 40 + [Comando()] * 10

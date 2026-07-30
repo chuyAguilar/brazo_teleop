@@ -138,6 +138,17 @@ RAFAGA_MAX_BYTES = 32
 
 # Correa: máximo |objetivo - posición real| permitido. Si una articulación
 # no sigue (atascada, obstáculo), el objetivo no se le adelanta más que esto.
+#
+# REGLA (ADR-027, 2026-07-30): la correa vive POR DEBAJO de
+# MAX_RELATIVE_TARGET (8.0), con margen. El valor histórico 12.0 nunca
+# aportó autoridad real (LeRobot recortaba cada envío a ±8 de todos modos):
+# solo producía el WARNING "Relative goal position magnitude had to be
+# clamped" en cada tick del modo pose, y un residuo de atasco MAYOR. El
+# margen de 0.5 bajo el 8 existe porque LeRobot compara contra SU lectura
+# fresca (ms posterior a la nuestra): en el borde exacto, una articulación
+# moviéndose contra el goal aún dispararía el aviso. Tras esta regla, si la
+# capa de LeRobot llega a sonar, es SEÑAL REAL, no ruido. (Si en hardware
+# aparecieran avisos residuales bajo carga, el fallback acordado es 7.0.)
 # Vacío: todas las articulaciones, incluida wrist_roll, usan CORREA_MAX.
-CORREA_MAX = 12.0
+CORREA_MAX = 7.5
 CORREA_POR_MOTOR: dict = {}

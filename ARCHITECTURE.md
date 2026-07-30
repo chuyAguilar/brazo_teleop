@@ -185,7 +185,7 @@ núcleo (`config_ws.py:1-5`).
 
 | Archivo | Responsabilidad | Puntos clave |
 |---|---|---|
-| `config.py` | Constantes de **este** hardware y de seguridad | `SERIAL_PLACA_FOLLOWER` (`:14`), `ID_CALIBRACION` (`:19`), `MOTORES` (`:22`), `RANGOS_OBSERVADOS` (`:82`), `LIMITES` (`:116`), `CORREA_MAX` (`:142`), `MAX_RELATIVE_TARGET` (`:39`) |
+| `config.py` | Constantes de **este** hardware y de seguridad | `SERIAL_PLACA_FOLLOWER` (`:14`), `ID_CALIBRACION` (`:19`), `MOTORES` (`:22`), `RANGOS_OBSERVADOS` (`:82`), `LIMITES` (`:116`), `CORREA_MAX` (`:153`), `MAX_RELATIVE_TARGET` (`:39`) |
 | `puerto.py` | Resuelve el puerto USB por número de serie | `resolver_puerto()` (`:17`); **no** cae a un `ttyACM` fijo por seguridad (`:4-7`) |
 | `preflight.py` | Chequeo previo de los 6 servos (err/voltaje/temp) con `scservo_sdk` | `verificar_servos()` (`:48`); aborta si `err != 0` |
 | `brazo.py` | Envoltorio del `SO101Follower` de LeRobot | `conectar()` (`:51`), `leer_posiciones()` (`:78`), `enviar()` (`:149`), `intentar_desactivar_torque()` (`:102`), `leer_vitales()` (`:167`) |
@@ -291,7 +291,7 @@ brazo.enviar(objetivo)   # (4) max_relative_target recorta DENTRO de LeRobot
 |---|---|---|---|
 | 1 | **Clamp** a límites | El objetivo nunca sale del rango físico real (con margen del 5%; 1% en gripper) | `config.py:LIMITES` (`:116`), aplicado en `nucleo.py:402` |
 | 2 | **Guardia de dirección** | El objetivo solo avanza en el sentido de la orden; si arranca fuera, *reentra* sin saltar | `nucleo.py:408-411` |
-| 3 | **Correa (leash)** | El objetivo nunca se adelanta ±12 u a la posición real: si el brazo se atasca, deja de forzar | `config.py:CORREA_MAX` (`:142`), aplicado en `nucleo.py:400` |
+| 3 | **Correa (leash)** | El objetivo nunca se adelanta ±7.5 u a la posición real (SIEMPRE bajo la capa 4, ADR-027): si el brazo se atasca, deja de forzar | `config.py:CORREA_MAX` (`:153`), aplicado en `nucleo.py:400` |
 | 4 | **`max_relative_target`** | LeRobot recorta cada envío a ≤8 u (capa extra, dentro de `send_action`) | `config.py:39`, `brazo.py:149` |
 | 5 | **PARO de emergencia** | Corta el torque al instante, prioridad absoluta, se reintenta si el bus falla | `atender_paro()` `nucleo.py:268-283` |
 
