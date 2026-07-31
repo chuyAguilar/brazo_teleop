@@ -525,6 +525,12 @@ async def lr05():
         def set_laser(self, v):
             pass
 
+        def set_paro(self, v):
+            pass
+
+        def set_app(self, **campos):
+            pass
+
         def estado(self):
             return (True, False, "OK", "doble")
 

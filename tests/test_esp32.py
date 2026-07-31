@@ -50,6 +50,7 @@ esp32_hub.ESP32_STATUS_CADA_S = 0.2
 esp32_hub.ESP32_SILENCIO_MAX_S = 0.5
 esp32_hub.ESP32_TIMEOUT_LECTURA_S = 0.05
 esp32_hub.ESP32_DESEO_FRESCURA_S = 0.8
+esp32_hub.ESP32_OLED_REFRESCO_S = 0.2
 
 FALLAS = []
 PASADAS = []
@@ -479,6 +480,79 @@ def _():
     assert parsear_status("STATUS LASER1=RARO WATCHDOG=QUE") == (None, None)
     assert parsear_status("PONG") == (None, None)
     assert parsear_status("") == (None, None)
+
+
+@caso("E23 hub v2: LED PARO viaja en CADA latido junto al LASER")
+def _():
+    st = preparar()
+    hub = HiloEsp32()
+    hub.start()
+    try:
+        assert esperar(lambda: hub.estado()[0]), "no conectó"
+        # sin paro: LED PARO OFF acompaña a cada LASER (mismo heartbeat)
+        st["esp_escrituras"].clear()
+        time.sleep(0.5)
+        n_laser = len(escrituras(st, "LASER 1 "))
+        n_led = len(escrituras(st, "LED PARO OFF"))
+        assert n_laser >= 3 and abs(n_led - n_laser) <= 1, \
+            f"LED PARO debía ir con cada latido: laser={n_laser} led={n_led}"
+        assert not escrituras(st, "LED PARO ON")
+        # paro latcheado -> ON reafirmado; rearme -> OFF de vuelta
+        hub.set_paro(True)
+        assert esperar(lambda: escrituras(st, "LED PARO ON")), "faltó el ON"
+        st["esp_escrituras"].clear()
+        time.sleep(0.4)
+        assert len(escrituras(st, "LED PARO ON")) >= 2, \
+            "el ON debía REAFIRMARSE en cada latido (robusto a pérdidas)"
+        hub.set_paro(False)
+        st["esp_escrituras"].clear()
+        assert esperar(lambda: escrituras(st, "LED PARO OFF")), "faltó el OFF"
+    finally:
+        hub.detener()
+        hub.join(timeout=2.0)
+
+
+@caso("E24 hub v2: OLED — LIMPIAR+pintado al conectar, on-change y refresco")
+def _():
+    st = preparar()
+    hub = HiloEsp32()
+    hub.start()
+    try:
+        assert esperar(lambda: hub.estado()[0]), "no conectó"
+        assert esperar(lambda: escrituras(st, "LIMPIAR")), "faltó LIMPIAR"
+        assert esperar(lambda: len(escrituras(st, "LINEA ")) >= 4), \
+            "faltan las 4 LINEA iniciales"
+        # on-change: llega el dato de conexión del servidor
+        hub.set_app(controlador=True)
+        assert esperar(lambda: any("CONECTADO" in x for (_, _, x)
+                                   in escrituras(st, "LINEA 0"))), \
+            "L0 debía actualizarse con controlador=True"
+        # refresco periódico: reescritura COMPLETA aunque nada cambie
+        st["esp_escrituras"].clear()
+        time.sleep(0.5)   # > 2 refrescos (constante parcheada a 0.2)
+        assert len(escrituras(st, "LINEA ")) >= 8, \
+            f"el refresco debía reescribir las 4 líneas: " \
+            f"{len(escrituras(st, 'LINEA '))}"
+    finally:
+        hub.detener()
+        hub.join(timeout=2.0)
+
+
+@caso("E25 formatear_lineas_hub: pura, ≤21 chars, ASCII y contenidos")
+def _():
+    from esp32_hub import OLED_COLS, formatear_lineas_hub
+    lineas = formatear_lineas_hub({"controlador": True, "laser_real": True,
+                                   "paro": True, "watchdog": "TRIPPED"})
+    assert len(lineas) == 4
+    assert all(len(l) <= OLED_COLS for l in lineas), lineas
+    assert all(all(32 <= ord(c) < 127 for c in l) for l in lineas), lineas
+    assert lineas[0] == "CONECTADO"
+    assert lineas[1] == "LASER:on  PARO:ACTIVO", lineas[1]
+    assert "TRIPPED" in lineas[2]
+    assert formatear_lineas_hub({"controlador": False})[0] == "SIN CONTROLADOR"
+    assert formatear_lineas_hub({})[0] == "SERVIDOR OK"
+    assert formatear_lineas_hub({"laser_real": False,
+                                 "paro": False})[1] == "LASER:off PARO:ok"
 
 
 print()

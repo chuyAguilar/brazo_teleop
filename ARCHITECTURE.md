@@ -131,7 +131,7 @@ flowchart TD
         cfge["config_esp32.py<br/>constantes del hub"]
         hubmod --> cfge
     end
-    nuc -. "set_laser(deseo AND no-paro)<br/>cada tick (hub opcional)" .-> hubmod
+    nuc -. "set_laser(deseo AND no-paro)<br/>+ set_paro(paro) cada tick" .-> hubmod
     srv -->|"crea el hub, telemetría<br/>y apagado ordenado"| hubmod
 
     v1 --> nuc
@@ -231,7 +231,7 @@ núcleo (`config_ws.py:1-5`).
 | Archivo | Responsabilidad | Puntos clave |
 |---|---|---|
 | `config_esp32.py` | Constantes del hub (baudios, heartbeat, TTL de la intención, timeouts, espera post-open) | heartbeat con piso de **2 Hz** en código (watchdog del firmware = 1 s); `ESP32_DESEO_FRESCURA_S` = caducidad de `set_laser(True)` |
-| `esp32_hub.py` | `HiloEsp32`: dueño exclusivo del serie del ESP32, patrón `HiloCamara` | API no bloqueante `set_laser/estado/detener` (`:140-155`), detección por PING→PONG (`:369`), heartbeat = estado deseado (`:254`), silencio→desconexión (`:260`) |
+| `esp32_hub.py` | `HiloEsp32`: dueño exclusivo del serie del ESP32, patrón `HiloCamara` | API no bloqueante `set_laser/set_paro/set_app/estado/detener`; detección por PING→PONG; heartbeat = estado deseado (láser + `LED PARO` en cada latido, hub v2); OLED con estado real (`formatear_lineas_hub`); silencio→desconexión |
 | `esp32/hub_salidas/hub_salidas.ino` (fuera del repo, junto al proyecto) | Firmware Fase 0 (validado en hardware): watchdog 1 s, latch TRIPPED, todo LOW en reset | contrato serie FIJO (BRIEF_Fase1 §2) — de dos lados |
 
 *Estado: paso 5 de la Fase 1 — la cadena está COMPLETA de la pantalla al

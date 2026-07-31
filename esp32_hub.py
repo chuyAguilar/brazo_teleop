@@ -108,15 +108,60 @@ def parsear_status(linea: str):
     return laser_on, watchdog
 
 
+# ---------------------------------------------------------------------------
+# OLED del hub (v2): formato puro, testeable — espejo de la del panel del
+# operador (cliente_lider/panel.py). ≤21 chars, ASCII.
+# ---------------------------------------------------------------------------
+
+OLED_FILAS = 4
+OLED_COLS = 21
+ESP32_OLED_REFRESCO_S = 1.2   # < watchdog de enlace de la OLED del hub (~3 s)
+
+
+def _ascii_oled(texto: str) -> str:
+    limpio = []
+    for c in str(texto):
+        if c == "\n":
+            c = " "
+        limpio.append(c if 32 <= ord(c) < 127 else "?")
+    return "".join(limpio)[:OLED_COLS]
+
+
+def formatear_lineas_hub(app: dict) -> list:
+    """Estado del hub -> 4 líneas de SU OLED. Todo es estado REAL:
+    app: controlador (bool|None: hay operador conectado al servidor),
+         laser_real (bool: confirmado por el propio firmware),
+         paro (bool: latcheado del núcleo), watchdog ("OK"|"TRIPPED"|None).
+    """
+    ctrl = app.get("controlador")
+    if ctrl is None:
+        l0 = "SERVIDOR OK"
+    else:
+        l0 = "CONECTADO" if ctrl else "SIN CONTROLADOR"
+    laser = "on" if app.get("laser_real") else "off"
+    paro = "ACTIVO" if app.get("paro") else "ok"
+    wd = app.get("watchdog") or "--"
+    return [
+        _ascii_oled(l0),
+        _ascii_oled(f"LASER:{laser:<3} PARO:{paro}"),
+        _ascii_oled(f"HUB WD:{wd}"),
+        _ascii_oled(app.get("mensaje", "")),
+    ]
+
+
 class HiloEsp32(threading.Thread):
     """Dueño del serial del ESP32. API thread-safe y NO bloqueante:
 
         hub.set_laser(bool)   # intención final (la fija bucle_control)
+        hub.set_paro(bool)    # paro LATCHEADO del núcleo (LED de paro, hub v2)
+        hub.set_app(**campos) # extras para la OLED (controlador=bool)
         hub.estado() -> (conectado, laser_confirmado, watchdog_esp32, detalle)
         hub.detener()         # manda STOP y cierra
 
     laser_confirmado sale del STATUS REAL del ESP32 (no del deseo): es lo
-    que la UI muestra como "encendido de verdad".
+    que la UI muestra como "encendido de verdad". El LED de paro y la OLED
+    (hub v2) reflejan también estado REAL: el paro que reafirma el núcleo
+    cada tick y el láser confirmado por el propio firmware.
     """
 
     def __init__(self, puerto=None):
@@ -127,11 +172,15 @@ class HiloEsp32(threading.Thread):
         self._laser_deseado = False
         self._laser_deseado_ts = 0.0     # última reafirmación (frescura/TTL)
         self._deseo_rancio_avisado = False
+        self._paro_deseado = False       # nivel del LED de paro (hub v2)
+        self._app = {}                   # extras de la OLED (controlador=...)
         self._conectado = False
         self._laser_confirmado = False
         self._watchdog_esp32 = None      # "OK" | "TRIPPED" | None (sin dato)
         self._status_inicial_pendiente = False  # 1er STATUS tras (re)conectar
         self._detalle = "arrancando"
+        self._oled_escritas = None       # None = toca LIMPIAR + repintado
+        self._oled_proximo = 0.0
 
     # ------------------------------------------------------------------
     # API thread-safe (para el núcleo y el servidor)
@@ -146,6 +195,21 @@ class HiloEsp32(threading.Thread):
         with self._lock:
             self._laser_deseado = bool(encendido)
             self._laser_deseado_ts = time.monotonic()
+
+    def set_paro(self, activo) -> None:
+        """Nivel del LED de paro (hub v2). Es el paro LATCHEADO del núcleo,
+        que bucle_control reafirma en CADA tick junto al láser: viaja en el
+        mismo heartbeat (`LED PARO ON|OFF` con cada `LASER 1 ...`), así que
+        una línea perdida se corrige en el tick siguiente. Sin TTL: es
+        display de un estado latcheado, no una intención que dispara."""
+        with self._lock:
+            self._paro_deseado = bool(activo)
+
+    def set_app(self, **campos) -> None:
+        """Extras para la OLED del hub (p. ej. controlador=True/False, lo
+        alimenta publicar_estado del servidor). No bloqueante."""
+        with self._lock:
+            self._app.update(campos)
 
     def estado(self):
         with self._lock:
@@ -178,6 +242,8 @@ class HiloEsp32(threading.Thread):
                 # (mismo principio que el firmware: nada se reenciende solo);
                 # el decisor legítimo la re-afirma en <=1 tick si sigue vivo.
                 self._laser_deseado = False
+                # El LED de paro igual: el núcleo lo reafirma en <=1 tick.
+                self._paro_deseado = False
         if cambio:  # un aviso por transición, sin spam
             print(f"[esp32] {'conectado' if conectado else 'desconectado'} — {detalle}")
 
@@ -228,6 +294,8 @@ class HiloEsp32(threading.Thread):
                     continue
                 ultima_respuesta = time.monotonic()
                 proximo_status = 0.0  # STATUS temprano tras conectar
+                self._oled_escritas = None   # (re)conexión: repintado completo
+                self._oled_proximo = 0.0
 
             # ---- tick: mandar el estado DESEADO (esto ES el heartbeat) ----
             t0 = time.monotonic()
@@ -252,6 +320,15 @@ class HiloEsp32(threading.Thread):
                 accion = "ON" if deseado else "OFF"
                 puerto_serie.write(
                     f"LASER {ESP32_INDICE_LASER} {accion}\n".encode("ascii"))
+                # LED de paro (hub v2): viaja en CADA tick junto al láser —
+                # mismo heartbeat, robusto ante líneas perdidas. Alimenta el
+                # watchdog del hub pero NO limpia el latch (contrato).
+                with self._lock:
+                    paro_led = self._paro_deseado
+                puerto_serie.write(b"LED PARO ON\n" if paro_led
+                                   else b"LED PARO OFF\n")
+                # OLED del hub: on-change + refresco periódico (~1.2 s)
+                self._pintar_oled(puerto_serie, t0, paro_led)
                 if t0 >= proximo_status:
                     puerto_serie.write(b"STATUS\n")
                     proximo_status = t0 + ESP32_STATUS_CADA_S
@@ -285,6 +362,29 @@ class HiloEsp32(threading.Thread):
                 pass
             self._cerrar(puerto_serie)
             self._marcar(False, "detenido (STOP enviado)")
+
+    def _pintar_oled(self, puerto_serie, t0, paro_led) -> None:
+        """OLED del hub: diffs al cambiar + reescritura COMPLETA en cada
+        refresco (~1.2 s, auto-reparadora de líneas perdidas). LINEA/LIMPIAR
+        alimentan el watchdog del hub pero no limpian el latch (contrato).
+        Todo lo mostrado es estado REAL (láser confirmado, paro latcheado)."""
+        with self._lock:
+            app = dict(self._app)
+            app["laser_real"] = self._laser_confirmado
+            app["watchdog"] = self._watchdog_esp32
+        app["paro"] = paro_led
+        lineas = formatear_lineas_hub(app)
+        if self._oled_escritas is None:
+            puerto_serie.write(b"LIMPIAR\n")
+            self._oled_escritas = [None] * OLED_FILAS
+        refresco = t0 >= self._oled_proximo
+        if refresco:
+            self._oled_proximo = t0 + ESP32_OLED_REFRESCO_S
+        for n, texto in enumerate(lineas):
+            if refresco or self._oled_escritas[n] != texto:
+                puerto_serie.write(
+                    f"LINEA {n} {texto}\n".encode("ascii", "replace"))
+                self._oled_escritas[n] = texto
 
     def _conectar(self, serial_mod):
         """Prueba candidatos y devuelve un puerto con PONG confirmado, o None.

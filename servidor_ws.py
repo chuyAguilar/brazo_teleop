@@ -592,6 +592,9 @@ async def publicar_estado(app):
                 conectado, encendido, wd, detalle = estado.hub.estado()
                 laser = {"conectado": conectado, "encendido": encendido,
                          "watchdog": wd, "detalle": detalle}
+                # OLED del hub (v2): la única pieza de estado que el hub no
+                # conoce por sí mismo — si hay un operador conectado.
+                estado.hub.set_app(controlador=bool(snap["hay_controlador"]))
             mensaje = {"type": "estado", **snap, "camara": estado_camara,
                        "laser": laser}
             for cliente in [estado.controlador, *list(estado.espectadores)]:

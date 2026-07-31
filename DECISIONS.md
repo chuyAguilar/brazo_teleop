@@ -41,6 +41,7 @@
 | [ADR-026](#adr-026) | Arranque del servidor por cadena de `exec`: el lanzador jamás mata al servidor |
 | [ADR-027](#adr-027) | La correa vive POR DEBAJO de `max_relative_target`: por encima era peso muerto (spam + residuo) |
 | [ADR-028](#adr-028) | Panel del operador: flancos como camino rápido, `ESTADO` como LA VERDAD, y opcional de punta a punta |
+| [ADR-029](#adr-029) | Hub v2: el LED de paro viaja en el heartbeat del láser y la OLED muestra estado real |
 
 ---
 
@@ -941,6 +942,50 @@ HiloEsp32, cuarta vez):
 - ⚠️ El PARO del panel sin servidor conectado no puede parar nada (se
   avisa en consola y la OLED ya decía SIN SERVIDOR): el watchdog del
   servidor ya congeló el brazo al perderse la conexión.
+
+---
+
+## ADR-029
+### Hub v2: el LED de paro viaja en el heartbeat del láser y la OLED muestra estado real
+
+**Contexto.** El firmware v2 del hub del follower añade un LED de paro que
+el hub NO conoce (lo manda el servidor) y una OLED. Extensión del contrato
+(FIJA, dos lados): host→hub `LED PARO ON|OFF` y `LINEA <0-3> <≤21>` /
+`LIMPIAR`, sin ack; alimentan el watchdog del hub pero NO limpian el latch
+TRIPPED (solo `LASER 1 ...`/`STOP` lo limpian). El control del láser
+(Fase 1) no cambia; el follower quedó en UN láser (no hay LASER 2).
+
+**Decisión.**
+- **`HiloEsp32.set_paro(bool)`**: nivel del LED = paro LATCHEADO del
+  núcleo, que `bucle_control` reafirma en CADA tick junto al láser
+  (`comandar_laser` pasó a ser `comandar_hub`: `set_laser(deseo AND
+  no-paro)` + `set_paro(paro)` con el paro YA resuelto del tick). En el
+  hub, `LED PARO ON|OFF` sale en CADA latido junto al `LASER 1 ...` —
+  mismo heartbeat, así una línea perdida se corrige en ≤200 ms. Sin TTL:
+  es display de un estado latcheado que el núcleo reafirma, no una
+  intención que dispara. Se borra al desconectar (el núcleo lo repone en
+  ≤1 tick). Resultado: PARO ⇒ láser off (ya existía) + LED PARO ON;
+  rearme ⇒ LED PARO OFF en el mismo tick.
+- **OLED del hub**: `formatear_lineas_hub()` (pura, ≤21, ASCII — espejo de
+  la del panel del operador) con SOLO estado real: L0 conexión del
+  operador (`CONECTADO`/`SIN CONTROLADOR`; la alimenta `publicar_estado`
+  vía `set_app(controlador=...)` — lo único que el hub no sabe por sí
+  mismo), L1 `LASER:on|off PARO:ACTIVO|ok` (láser CONFIRMADO por el propio
+  firmware, no el deseo), L2 watchdog del hub. Pintado: `LIMPIAR` +
+  repintado completo al (re)conectar, diffs on-change, y reescritura
+  COMPLETA cada ~1.2 s (auto-reparadora y alimenta el watchdog de enlace
+  de ~3 s de la OLED — aunque el heartbeat del láser ya lo alimenta, el
+  refresco cura líneas perdidas).
+
+**Consecuencias.**
+- ✅ El operador junto al follower ve el paro y el láser REALES sin mirar
+  una pantalla de PC.
+- ✅ Robustez por reafirmación (como todo en este proyecto): nada depende
+  de que una línea individual llegue.
+- ⚠️ `LED PARO`/`LINEA` no tienen ack: su verificación es visual (paso de
+  hardware); un `ERR` del hub ante un comando malformado sí se reporta.
+- ⚠️ Contrato de dos lados: cambiarlo exige firmware + `esp32_hub.py` a
+  la par (igual que ADR-018/028).
 
 ---
 

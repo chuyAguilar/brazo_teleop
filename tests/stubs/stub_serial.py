@@ -119,5 +119,14 @@ class Serial:
                 self._rx.append(b"OK\n")
             else:
                 self._rx.append(b"ERR accion invalida (ON u OFF)\n")
+        elif mayus.startswith("LED PARO ") or mayus.startswith("LINEA ") \
+                or mayus == "LIMPIAR":
+            # hub v2: LED de paro y OLED — SIN ack; alimentan el watchdog
+            # pero NO limpian el latch TRIPPED (solo los mandos lo limpian)
+            if mayus.startswith("LED PARO ") \
+                    and mayus.split()[-1] not in ("ON", "OFF"):
+                self._rx.append(b"ERR led invalido\n")
+            else:
+                self._wd_ultimo = time.monotonic()
         else:
             self._rx.append(b"ERR comando desconocido\n")

@@ -15,6 +15,7 @@ Control del brazo follower, construido por capas validadas:
 - **Cámara — fase (b): en producción en la Jetson.** Selector de cámara, re-escaneo y toggle «ocultar video» en la página (solo cambió `web/index.html`; el servidor no se tocó).
 - **Fase 2 (teleoperación líder-seguidor remota) — pasos 2 y 3 hechos:** el servidor convierte poses del líder en deltas acotados con toda la seguridad del núcleo (modo pose, ADR-022), y el **cliente ligero** ([cliente_lider/](cliente_lider/README.md), sin lerobot ni torch: 3 deps puras-Python) lee el líder (5V, sin torque), normaliza con la fórmula EXACTA de lerobot (EEPROM verificada contra el JSON al arrancar) y transmite a 30 Hz — mismo código en LAN y por el túnel. COM por probe (el serial del WCH cambia al replug). El **instalador doble-clic** está probado en un Windows real, y el **GATE LOCAL PASÓ EN HARDWARE (2026-07-29)**: 6 articulaciones sin inversiones, ±100 clavado en topes, seguridad (brusco→acotado, soltar→baja acotado, PARO, hombre-muerto) OK, `POSE_TOPE_POR_TICK` afinado a **8.0** ([cliente_lider/VALIDACION_PASO5.md](cliente_lider/VALIDACION_PASO5.md)). Sigue el paso 6: lo mismo por el túnel Cloudflare (`wss://`).
 - **Fase 3 (panel físico del operador) — código listo, PENDIENTE de validar en hardware:** un segundo ESP32 en la máquina del operador (botones LÁSER/PARO + OLED + 2 LEDs) integrado en el cliente ([cliente_lider/panel.py](cliente_lider/panel.py), ADR-028): PARO por flanco con reconciliación desde el `ESTADO` periódico, láser hold-to-fire donde el `ESTADO` es la autoridad (un flanco perdido jamás lo deja pegado), OLED/LEDs con el estado REAL del servidor, probe por `PONG PANEL`, y 100% opcional (sin panel, todo sigue).
+- **Hub v2 (LED de paro + OLED del hub) — código listo, PENDIENTE de validar en hardware:** el servidor refleja en el hub el paro latcheado (`LED PARO ON|OFF` en cada latido del heartbeat del láser — ADR-029) y pinta su OLED con estado real (láser confirmado, paro, operador conectado), on-change + refresco. El control del láser (Fase 1) no cambió; el follower queda con UN láser.
 - **Fase 1 (láser por hub ESP32) — pasos 1-5 hechos, PENDIENTE de validar en hardware:** la cadena va de la pantalla al cable — botón **hold-to-fire** en la página con indicador del estado real (ADR-021) → intención hombre-muerto en la fuente WS → decisión en el núcleo (`set_laser(deseo AND no-paro)` cada tick, ADR-019) → `HiloEsp32` aislado (ADR-018/020). Verificada sin hardware con serial emulado y E2E de navegador. Falta el paso 6: prueba en la Jetson con el ESP32 y el LED reales. Firmware `hub_salidas.ino` (Fase 0) ya validado en hardware.
 
 ## ⚠️ SEGURIDAD — leer antes de conectar nada
@@ -277,10 +278,10 @@ webcam. Dependencias: `pip install aiohttp Pillow`. Se corren una a una:
 
 ```bash
 python tests/test_v1.py      # 19 escenarios: monitor V1
-python tests/test_v2.py      # 41 casos: núcleo + teclado + láser + constitución de la correa
+python tests/test_v2.py      # 42 casos: núcleo + teclado + hub (láser y LED de paro) + constitución
 python tests/test_ws.py      # 42 casos: servidor WS (sockets reales) + láser + modo pose
 python tests/test_camara.py  # 15 casos: cámara + MJPEG
-python tests/test_esp32.py   # 22 casos: hub ESP32 (firmware emulado)
+python tests/test_esp32.py   # 25 casos: hub ESP32 (firmware emulado, v2: LED paro + OLED)
 python tests/test_lider.py   # 13 casos: cliente del líder (normalización exacta, probe, full-stack)
 python tests/test_arranque.py #  7 casos: lanzador Jetson (config, URL del túnel, argv sin token)
 python tests/test_panel.py   #  9 casos: panel del operador (flancos, ESTADO, OLED/LEDs)
@@ -311,7 +312,7 @@ Cada una imprime `N/N casos PASS`; crean sus dispositivos falsos
 | `esp32_hub.py` | `HiloEsp32`: serial del ESP32 en hilo aislado (láser; Fase 1 — pendiente de cablear al servidor) |
 | `cliente_lider/` | Cliente ligero del líder para la máquina del operador (Fase 2; ver su README) |
 | `arrancar.sh` + `arranque_jetson.py` | Arranque plug-and-play del servidor en la Jetson (local o túnel; ADR-026) |
-| `tests/` | Suites de regresión sin hardware (169 casos) + stubs de lerobot/cv2/scservo/pyserial |
+| `tests/` | Suites de regresión sin hardware (173 casos) + stubs de lerobot/cv2/scservo/pyserial |
 | `rangos_observados.json` | Generado por V1 al salir: mín/máx real por articulación |
 
 ## Próximo

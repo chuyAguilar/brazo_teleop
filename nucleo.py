@@ -251,14 +251,19 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
         else:
             proximo = time.monotonic()
 
-    def comandar_laser(cmd) -> None:
-        """Reafirma el deseo del láser en CADA tick (la intención caduca en
-        el hub: sin reafirmación constante, OFF a los 2 s). El AND con el
-        paro es la capa de seguridad del núcleo: paro ⇒ láser apagado,
-        pida lo que pida la fuente. Se llama con el `paro` YA actualizado
-        por atender_paro/rearme (el estado final del tick)."""
+    def comandar_hub(cmd) -> None:
+        """Reafirma hacia el hub, en CADA tick y con el `paro` YA resuelto
+        por atender_paro/rearme (el estado final del tick):
+        - el deseo del LÁSER (la intención caduca en el hub: sin
+          reafirmación constante, OFF a los 2 s). El AND con el paro es la
+          capa de seguridad del núcleo: paro ⇒ láser apagado, pida lo que
+          pida la fuente;
+        - el PARO LATCHEADO para el LED del hub (v2): paro ⇒ LED ON, rearme
+          ⇒ LED OFF. Es display de estado real, reafirmado por el mismo
+          camino que el láser (robusto ante líneas perdidas)."""
         if hub is not None:
             hub.set_laser(bool(cmd.laser) and not paro)
+            hub.set_paro(paro)
 
     def apagar_laser_al_salir() -> None:
         if hub is not None:
@@ -314,7 +319,7 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
                 return
             # El láser se reafirma TAMBIÉN con el bus fallando: es un
             # dispositivo aparte (un bus caído no lo apaga; un paro sí).
-            comandar_laser(cmd)
+            comandar_hub(cmd)
             if fallos_lectura >= FALLOS_LECTURA_MAX:
                 print(f"{fallos_lectura} fallos de lectura consecutivos: se aborta.")
                 raise
@@ -381,9 +386,9 @@ def bucle_control(brazo, fuente: FuenteDeComandos, hz: float,
                     print(f"\nNo se pudo rearmar (se sigue en paro): {detalle}")
             bloque_en_pantalla = False
 
-        # 4) Láser: reafirmar el deseo con el paro YA resuelto (atender_paro
-        #    y rearme de este tick incluidos). Cada tick, sin excepción.
-        comandar_laser(cmd)
+        # 4) Hub (láser + LED de paro): reafirmar con el paro YA resuelto
+        #    (atender_paro y rearme de este tick incluidos). Cada tick.
+        comandar_hub(cmd)
 
         # 5) Aplicar deltas y enviar (solo si no hay paro)
         if not paro:

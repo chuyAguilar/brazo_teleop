@@ -527,13 +527,17 @@ def _():
 
 class HubFalso:
     """Doble mínimo del HiloEsp32 visto desde el núcleo: registra cada
-    set_laser en orden. El núcleo solo puede llamar set_laser (nunca I/O)."""
+    set_laser y set_paro en orden. El núcleo solo llama la API (nunca I/O)."""
 
     def __init__(self):
-        self.llamadas = []  # valores recibidos, en orden
+        self.llamadas = []  # set_laser: valores recibidos, en orden
+        self.paros = []     # set_paro (LED de paro, hub v2), en orden
 
     def set_laser(self, encendido):
         self.llamadas.append(encendido)
+
+    def set_paro(self, activo):
+        self.paros.append(activo)
 
 
 @caso("D01 el deseo se reafirma en CADA tick (una llamada por tick), no solo al cambiar")
@@ -611,6 +615,31 @@ def _():
     assert "PARO DE EMERGENCIA" in salida, salida
     assert hub.llamadas == [True, False, False, False, False], \
         f"el paro en la rama de fallo debía apagar: {hub.llamadas}"
+
+
+@caso("D07 set_paro en CADA tick con el paro FINAL: paro⇒ON, rearme⇒OFF")
+def _():
+    # LED de paro del hub v2: el núcleo reafirma el paro latcheado por el
+    # mismo camino que el láser. El tick del paro ya manda True; el tick
+    # del rearme (paro resuelto ANTES de comandar_hub) ya manda False.
+    hub = HubFalso()
+    pasos = ([Comando()] * 2
+             + [Comando(paro=True)]
+             + [Comando()] * 2
+             + [Comando(rearmar=True)]
+             + [Comando()] * 2)
+    st, salida = correr_bucle(pasos, hub=hub)
+    assert "PARO DE EMERGENCIA" in salida and "Rearmado" in salida
+    esperado = ([False] * 2      # antes del paro
+                + [True]         # el TICK del paro
+                + [True] * 2     # paro latcheado
+                + [False]        # el TICK del rearme (paro ya resuelto)
+                + [False] * 2)   # tras el rearme
+    assert hub.paros == esperado, f"\n  esperado: {esperado}\n  real:     {hub.paros}"
+    # una llamada POR tick (sin extra en el tick de salir: ahí solo va el
+    # OFF explícito del láser) y siempre bool puro
+    assert len(hub.paros) == len(pasos), (len(hub.paros), len(pasos))
+    assert all(v is True or v is False for v in hub.paros), hub.paros
 
 
 @caso("D06 laser no-bool (1, 'ON', 0) llega al hub coaccionado a bool puro")

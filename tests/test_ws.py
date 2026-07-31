@@ -669,11 +669,19 @@ class HubFalso:
 
     def __init__(self):
         self.llamadas = []
+        self.paros = []          # set_paro (LED de paro, hub v2)
+        self.app = {}            # set_app (OLED del hub)
         # (conectado, laser_confirmado, watchdog_esp32, detalle)
         self.telemetria = (True, False, "OK", "hub falso de prueba")
 
     def set_laser(self, encendido):
         self.llamadas.append(encendido)
+
+    def set_paro(self, activo):
+        self.paros.append(activo)
+
+    def set_app(self, **campos):
+        self.app.update(campos)
 
     def estado(self):
         return self.telemetria
